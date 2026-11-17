@@ -407,6 +407,7 @@ A `--decision` raised in one session appears in the other as an open decision. W
 
 ### Resuming, and what is dropped
 
+- A bridge with **no saved state starts at the present** (`--start now`, the default): what the bus already holds is history, and a bridge switched on later does not replay it. `--start beginning` sends the whole ring first.
 - With `--state <file>` the bridge keeps its cursors and which local seqs hold which remote events, and a restarted bridge resumes from its cursor: what was published while it was down is sent once, nothing earlier is sent again.
 - An inbound event already relayed (same origin and seq), this session's own, or past `--max-hops` is dropped with one stderr line. So is a `resolve` for a decision this session never received.
 - An empty `bus feed` or `bus resolutions` pull is a poll and leaves no audit row; one that returned something is recorded.

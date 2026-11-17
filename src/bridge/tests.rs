@@ -10,6 +10,7 @@ fn cfg(session: &str) -> Config {
         max_hops: 2,
         poll: Duration::from_millis(250),
         state: None,
+        from_now: true,
     }
 }
 
@@ -247,4 +248,17 @@ fn the_command_line_is_checked() {
     assert!(parse_args(&a("--session s --operator-token-file /x --max-hops 9")).is_err());
     assert!(parse_args(&a("--session s --operator-token-file /x --poll-ms 1")).is_err());
     assert!(parse_args(&a("--session s --operator-token-file /x --bogus 1")).is_err());
+    assert!(
+        parse_args(&a("--session s --operator-token-file /x"))
+            .unwrap()
+            .0
+            .from_now
+    );
+    assert!(
+        !parse_args(&a("--session s --operator-token-file /x --start beginning"))
+            .unwrap()
+            .0
+            .from_now
+    );
+    assert!(parse_args(&a("--session s --operator-token-file /x --start later")).is_err());
 }

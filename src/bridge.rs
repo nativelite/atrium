@@ -60,6 +60,9 @@ pub struct Config {
     pub poll: Duration,
     /// Where cursors and the relayed-in map are kept across restarts.
     pub state: Option<PathBuf>,
+    /// With no saved state: send only what is published from now on (`true`,
+    /// the default), or the whole ring first (`--start beginning`).
+    pub from_now: bool,
 }
 
 impl Config {
@@ -477,6 +480,7 @@ fn emit(out: &Mutex<std::io::Stdout>, lines: &[Value]) -> std::io::Result<()> {
 const USAGE: &str = "\
 usage: atrium bridge --session <id> --operator-token-file <file> [--operator <name>]
                      [--topics <a,b,…|*>] [--max-hops <n>] [--poll-ms <ms>] [--state <file>]
+                     [--start now|beginning]
 
 Mirror this session's bus to stdout as line-JSON and inject stdin lines as an
 operator. Run it from a pane of the session, or with ATRIUM_CTL naming its
@@ -491,6 +495,7 @@ pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf), String> {
     let mut max_hops: u8 = 2;
     let mut poll_ms: u64 = 250;
     let mut state = None;
+    let mut from_now = true;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -534,6 +539,13 @@ pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf), String> {
                     .ok_or("--poll-ms must be 50 to 60000")?;
             }
             "--state" => state = Some(PathBuf::from(value()?)),
+            "--start" => {
+                from_now = match value()?.as_str() {
+                    "now" => true,
+                    "beginning" => false,
+                    _ => return Err("--start must be now or beginning".to_string()),
+                }
+            }
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
         i += 2;
@@ -554,6 +566,7 @@ pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf), String> {
             max_hops,
             poll: Duration::from_millis(poll_ms),
             state,
+            from_now,
         },
         token_file,
     ))
@@ -597,9 +610,43 @@ pub fn bridge_cmd(args: &[String]) -> std::process::ExitCode {
     run(cfg, token, address)
 }
 
+/// A bridge with no saved state starts at the session's present (unless
+/// `--start beginning`): what the bus already holds is history, not news, and a
+/// bridge switched on later must not replay it to the other side.
+fn start_state(cfg: &Config, address: &str) -> Result<State, String> {
+    let saved = cfg
+        .state
+        .as_deref()
+        .filter(|p| p.exists())
+        .map(|p| load(Some(p)));
+    if let Some(st) = saved {
+        return Ok(st);
+    }
+    let mut st = State::default();
+    if cfg.from_now {
+        let feed = ask(
+            address,
+            &obj(vec![
+                ("cmd", Value::String("bus".into())),
+                ("op", Value::String("feed".into())),
+                ("since", int(0)),
+            ]),
+        )?;
+        st.feed_cursor = uint(&feed, "cursor").unwrap_or(0);
+        st.resolved_cursor = agsess::sessions::now_ms();
+    }
+    Ok(st)
+}
+
 fn run(cfg: Config, token: String, address: String) -> std::process::ExitCode {
     use std::process::ExitCode;
-    let state = Arc::new(Mutex::new(load(cfg.state.as_deref())));
+    let state = match start_state(&cfg, &address) {
+        Ok(st) => Arc::new(Mutex::new(st)),
+        Err(e) => {
+            eprintln!("atrium bridge: the session does not answer: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let out = Arc::new(Mutex::new(std::io::stdout()));
     {
         let st = state

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **A decision crosses and its answer comes back.** A `--decision` raised in
     one session is open in the other; answering it there resolves it where it
     was raised. An answer the bridge relayed in itself is not sent back.
+  - **It starts at the present.** With no saved state a bridge sends only what
+    is published from then on (`--start now`, the default; `--start beginning`
+    sends the ring first), so switching a bridge on later replays no history.
   - **It resumes.** With `--state <file>` a restarted bridge sends what was
     published while it was down, once, and nothing earlier again; replayed
     inbound lines are dropped by origin and seq.
