@@ -479,6 +479,8 @@ fn emit(out: &Mutex<std::io::Stdout>, lines: &[Value]) -> std::io::Result<()> {
 
 const USAGE: &str = "\
 usage: atrium bridge --session <id> --operator-token-file <file> [--operator <name>]
+                     (--operator: the entry's name in a file of several, and the
+                      name this session's token file gives the bridge; default bridge)
                      [--topics <a,b,…|*>] [--max-hops <n>] [--poll-ms <ms>] [--state <file>]
                      [--start now|beginning]
 
@@ -487,10 +489,27 @@ operator. Run it from a pane of the session, or with ATRIUM_CTL naming its
 socket. See docs/control-plane.md, \"Bridging sessions\".";
 
 /// Parse the command line into a [`Config`], the token file and the socket.
-pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf), String> {
+/// The bridge's token from `--operator-token-file`. With `--operator` the
+/// entry of that name; without, the file's only token (the single-token form,
+/// or a file of one entry), else the entry named `bridge`.
+fn bridge_token(path: &Path, operator: &str, named: bool) -> Result<String, String> {
+    if named {
+        return crate::operator::client_token(path, Some(operator));
+    }
+    // The first error is the one to report if the fallback fails too (a
+    // single token that is refused should not read as "has no name").
+    crate::operator::client_token(path, None)
+        .or_else(|first| crate::operator::client_token(path, Some(operator)).map_err(|_| first))
+}
+
+/// The command line: the config, the token file, and whether `--operator` was
+/// given (the token file is then searched by that name; otherwise it holds a
+/// single token, or one entry, as `atrium ctl` reads it).
+pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf, bool), String> {
     let mut session = None;
     let mut token_file = None;
     let mut operator = "bridge".to_string();
+    let mut named = false;
     let mut topics: Option<BTreeSet<String>> = None;
     let mut max_hops: u8 = 2;
     let mut poll_ms: u64 = 250;
@@ -508,7 +527,10 @@ pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf), String> {
         match flag {
             "--session" => session = Some(value()?),
             "--operator-token-file" => token_file = Some(PathBuf::from(value()?)),
-            "--operator" => operator = value()?,
+            "--operator" => {
+                operator = value()?;
+                named = true;
+            }
             "--topics" => {
                 let v = value()?;
                 topics = if v == "*" {
@@ -569,6 +591,7 @@ pub fn parse_args(args: &[String]) -> Result<(Config, PathBuf), String> {
             from_now,
         },
         token_file,
+        named,
     ))
 }
 
@@ -579,14 +602,14 @@ pub fn bridge_cmd(args: &[String]) -> std::process::ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let (cfg, token_file) = match parse_args(args) {
+    let (cfg, token_file, named) = match parse_args(args) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("atrium bridge: {e}");
             return ExitCode::from(2);
         }
     };
-    let token = match crate::operator::client_token(&token_file, Some(&cfg.operator)) {
+    let token = match bridge_token(&token_file, &cfg.operator, named) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("atrium bridge: {e}");

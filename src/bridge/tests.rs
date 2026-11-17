@@ -223,7 +223,7 @@ fn state_round_trips_through_its_json() {
 #[test]
 fn the_command_line_is_checked() {
     let a = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-    let (c, f) = parse_args(&a(
+    let (c, f, named) = parse_args(&a(
         "--session build-a --operator-token-file /x --topics a,B --max-hops 3",
     ))
     .unwrap();
@@ -234,6 +234,14 @@ fn the_command_line_is_checked() {
         Some(["a".to_string(), "b".to_string()].into_iter().collect())
     );
     assert_eq!(c.max_hops, 3);
+    assert!(
+        !named,
+        "no --operator: the token file is read as atrium ctl reads it"
+    );
+    let (c, _, named) =
+        parse_args(&a("--session s --operator-token-file /x --operator relay")).unwrap();
+    assert!(named);
+    assert_eq!(c.label(), "operator:relay");
     assert_eq!(
         parse_args(&a("--session s --operator-token-file /x --topics *"))
             .unwrap()
@@ -261,4 +269,42 @@ fn the_command_line_is_checked() {
             .from_now
     );
     assert!(parse_args(&a("--session s --operator-token-file /x --start later")).is_err());
+}
+
+/// Without `--operator` the bridge reads a single-token file as `atrium ctl`
+/// does, and in a file of several takes the entry named `bridge`.
+#[cfg(unix)]
+#[test]
+fn the_token_is_the_files_only_one_or_the_entry_named_bridge() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("atrium-bridge-token-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        p
+    };
+    let tok = |seed: u8| -> String {
+        (0..32u8)
+            .map(|i| format!("{:02x}", i.wrapping_mul(37).wrapping_add(seed)))
+            .collect()
+    };
+    let (t1, t2) = (tok(11), tok(23));
+    let single = write("single", &format!("{t1}\n"));
+    assert_eq!(bridge_token(&single, "bridge", false).unwrap(), t1);
+    assert!(
+        bridge_token(&single, "bridge", true).is_err(),
+        "a named lookup needs entries"
+    );
+    let many = write(
+        "many",
+        &format!(
+            r#"{{"operators":[{{"name":"desk","token":"{t1}","verbs":["audit"]}},
+               {{"name":"bridge","token":"{t2}","verbs":["bus relay"]}}]}}"#
+        ),
+    );
+    assert_eq!(bridge_token(&many, "bridge", false).unwrap(), t2);
+    assert_eq!(bridge_token(&many, "desk", true).unwrap(), t1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
