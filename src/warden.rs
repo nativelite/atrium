@@ -779,6 +779,9 @@ fn walk_to_atrium(
 struct ExeIds {
     mine: Option<Option<(u64, u64)>>,
     seen: HashMap<u32, Option<bool>>,
+    /// The pids with an atrium session registry, read once, when a hop first
+    /// cannot be read (see [`unreadable_hop`]).
+    registered: Option<HashSet<u32>>,
 }
 
 #[cfg(unix)]
@@ -787,6 +790,7 @@ impl ExeIds {
         ExeIds {
             mine: None,
             seen: HashMap::new(),
+            registered: None,
         }
     }
 
@@ -805,7 +809,11 @@ impl ExeIds {
             Some(id) => Some(id == mine),
             None => {
                 let (foreign, comm) = owner_and_name(pid);
-                unreadable_hop(foreign, comm.as_deref())
+                let registered = self
+                    .registered
+                    .get_or_insert_with(session_pids)
+                    .contains(&pid);
+                unreadable_hop(foreign, registered, comm.as_deref())
             }
         };
         self.seen.insert(pid, ans);
@@ -815,30 +823,42 @@ impl ExeIds {
 
 /// The verdict for a hop whose executable could not be read.
 ///
-/// On Linux `/proc/<pid>/exe` is ptrace-gated, so another user's process —
-/// `sshd-session` under ssh, `sudo`, `su`, WSL's root `Relay` — is unreadable to
-/// us, and treating that as "cannot tell" made every ancestry walk through one
-/// end in `Unknown` (found by the first run of this suite on Linux).
+/// On Linux `/proc/<pid>/exe` is ptrace-gated. Another user's process
+/// (`sshd-session` under ssh, `sudo`, `su`, WSL's root `Relay`) is unreadable
+/// to us, and so, since Ubuntu 26.04, are two of our OWN: `systemd --user` and
+/// the per-user `sshd-session` mark themselves non-dumpable, which makes
+/// `/proc/<pid>` root-owned. Treating every such hop as "cannot tell" ended
+/// every ancestry walk on that system in `Unknown`: a "could not determine
+/// whether this session is nested" warning on every launch, and a spurious
+/// warden decision for every session found inside a pane.
 ///
-/// A process owned by ANOTHER uid is one our agent can't have exec'd or renamed,
-/// so its name is not attacker-chosen the way a same-uid `comm` is. Reading it
-/// as "not an atrium" only lets the walk continue upward, and skipping a hop can
-/// never hide an atrium above it. The one name that could matter — a foreign
-/// process calling itself atrium, e.g. an atrium run as root — still fails
-/// closed. A same-uid unreadable hop stays "cannot tell": an agent could have
-/// made it. Pure, so the decision is tested on every platform.
+/// The rule: an unreadable hop is "not an atrium", and the walk carries on to
+/// its parent, unless it could be the atrium itself:
+/// - its kernel `comm` starts with `atrium` (for a foreign process, the name
+///   of an atrium run as another user; for ours, the name `execve` gave it), or
+/// - its pid has an atrium session registry (`atrium-session-<pid>.pids`), or
+/// - there is no name to go on (it vanished mid-walk).
 ///
-/// Why an agent can't turn this into "no ceiling" (reviewed adversarially):
-/// - It can make its OWN processes look foreign (`prctl(PR_SET_DUMPABLE, 0)`
-///   makes `/proc/<pid>` root-owned) or forge their `comm` with a symlink name.
-///   That only ever gets hops skipped that were never the atrium, and the walk
-///   carries on upward to the real one.
+/// Why this cannot be turned into "no ceiling" (reviewed adversarially):
+/// - Skipping a hop never ends the walk. The parent chain comes from the
+///   process table, which a non-dumpable process cannot hide, so the walk goes
+///   on upward to whatever atrium is above. An agent that makes its own
+///   processes non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) or forges their
+///   `comm` only gets hops skipped that were never the atrium. Breaking the
+///   chain itself (a double-fork) was always possible and is what the warden's
+///   session-id check is for; this does not change it.
 /// - The real enforcing atrium is resolved by the primary identity check, not
 ///   by this: `execve` resets the dumpable bit for a non-setuid binary, so its
-///   `/proc/<pid>/exe` stays readable to its own uid.
-/// - If that check ever failed for the real atrium anyway, its `comm` really is
-///   `atrium`, and nothing lets an agent rename another process — so this
-///   returns "cannot tell", never "not atrium".
+///   `/proc/<pid>/exe` stays readable to its own uid, and nothing lets another
+///   process make it non-dumpable.
+/// - Were that check to fail for the real atrium anyway, it would be stopped
+///   here twice over: its `comm` is set by `execve` and changeable only by its
+///   own threads, and it wrote its registry at startup. An agent can delete
+///   that file (same uid), but would also need the atrium unreadable and
+///   started under another name, neither of which it controls.
+///
+/// `foreign_owner` no longer changes the answer; it is kept so the decision
+/// and its tests say which case they are about. Pure, tested everywhere.
 #[cfg_attr(
     not(unix),
     allow(
@@ -846,8 +866,13 @@ impl ExeIds {
         reason = "only the unix descent check calls it; pure, so it is tested everywhere"
     )
 )]
-fn unreadable_hop(foreign_owner: bool, comm: Option<&str>) -> Option<bool> {
-    if !foreign_owner {
+fn unreadable_hop(
+    foreign_owner: bool,
+    registered_session: bool,
+    comm: Option<&str>,
+) -> Option<bool> {
+    let _ = foreign_owner;
+    if registered_session {
         return None;
     }
     match comm {
@@ -1476,21 +1501,56 @@ mod tests {
         assert_eq!(atrium_ancestor(), Ancestry::NoneFound);
     }
 
-    /// Linux: a hop whose image can't be read. Same uid stays "cannot tell";
-    /// another user's process is decided by its name, which our uid can't forge —
-    /// except that one calling itself atrium still fails closed.
+    /// Linux: a hop whose image can't be read is "not atrium" (the walk goes
+    /// on to its parent) unless it could be the atrium: a name starting
+    /// `atrium`, a registered session pid, or no name at all.
     #[test]
-    fn an_unreadable_hop_is_decided_by_who_owns_it() {
-        // Same uid: an agent could have made it, so no answer.
-        assert_eq!(unreadable_hop(false, Some("sshd")), None);
-        // Another user's sshd / sudo / WSL relay: not an atrium, keep walking.
-        assert_eq!(unreadable_hop(true, Some("sshd-session")), Some(false));
-        assert_eq!(unreadable_hop(true, Some("Relay(282)")), Some(false));
-        assert_eq!(unreadable_hop(true, Some("sudo")), Some(false));
-        // Another user's process named atrium: it may really be one. Fail closed.
-        assert_eq!(unreadable_hop(true, Some("atrium")), None);
-        // No name to go on.
-        assert_eq!(unreadable_hop(true, None), None);
+    fn an_unreadable_hop_is_skipped_unless_it_could_be_the_atrium() {
+        // Ubuntu 26.04: our own `systemd --user` and `sshd-session` are
+        // non-dumpable. Not an atrium; keep walking.
+        assert_eq!(unreadable_hop(false, false, Some("systemd")), Some(false));
+        assert_eq!(
+            unreadable_hop(false, false, Some("sshd-session")),
+            Some(false)
+        );
+        // Another user's sshd / sudo / WSL relay: the same.
+        assert_eq!(
+            unreadable_hop(true, false, Some("sshd-session")),
+            Some(false)
+        );
+        assert_eq!(unreadable_hop(true, false, Some("Relay(282)")), Some(false));
+        assert_eq!(unreadable_hop(true, false, Some("sudo")), Some(false));
+        // Named atrium, ours or another user's: it may really be one.
+        assert_eq!(unreadable_hop(false, false, Some("atrium")), None);
+        assert_eq!(unreadable_hop(true, false, Some("atrium")), None);
+        // A registered atrium session, whatever its name says.
+        assert_eq!(unreadable_hop(false, true, Some("bash")), None);
+        assert_eq!(unreadable_hop(true, true, Some("sshd")), None);
+        // No name to go on (it vanished mid-walk).
+        assert_eq!(unreadable_hop(false, false, None), None);
+    }
+
+    /// Skipping an unreadable hop never ends the walk short of an atrium above
+    /// it: the walk takes the parent from the table and goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_skipped_hop_does_not_hide_the_atrium_above_it() {
+        // 50 -> 40 (unreadable, "not atrium") -> 30 (atrium) -> 1.
+        let parent_of = |p: u32| match p {
+            50 => Some(40),
+            40 => Some(30),
+            30 => Some(1),
+            _ => None,
+        };
+        let mut is_atrium = |p: u32| match p {
+            40 => unreadable_hop(false, false, Some("systemd")),
+            30 => Some(true),
+            _ => Some(false),
+        };
+        assert_eq!(
+            walk_to_atrium(&parent_of, &mut is_atrium, 50),
+            Ancestry::Atrium(30)
+        );
     }
 
     /// The live version of the above: pid 1 belongs to root, so on Linux an

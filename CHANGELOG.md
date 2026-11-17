@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Ubuntu 26.04: every launch said it "could not determine whether this
+  session is nested"**, and the warden posted a spurious decision for every
+  session found in a pane. `systemd --user` and the per-user `sshd-session`
+  are now non-dumpable, so their `/proc/<pid>/exe` is unreadable even to their
+  own user, and the ancestry walk stopped there as "unknown". An unreadable
+  hop is now "not an atrium" and the walk goes on to its parent, unless it
+  could be the atrium (a name starting `atrium`, a registered session pid, or
+  no name). Skipping a hop never ends the walk short of an atrium above it,
+  so the ceiling still fails closed.
+
 ### Added
 - **`atrium attach`: a terminal on a headless session** (PLAN 0.49.0 W5).
   `fleet up <name> --headless --attachable` (unix) runs with no terminal until
