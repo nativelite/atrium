@@ -296,6 +296,23 @@ fn pipe(
     });
 }
 
+/// Wait until a bridge has said hello: it has read its starting cursor (a
+/// fresh bridge starts at the present), so what is published next is sent.
+fn wait_hello(seen: &Arc<Mutex<Vec<String>>>, count: usize) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains(r#""type":"hello""#))
+        .count()
+        < count
+    {
+        assert!(Instant::now() < end, "a bridge never said hello");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn publish(s: &Session, topic: &str, kind: &str, msg: &str) -> i64 {
     let v = s.ask(
         &format!(r#""cmd":"bus","op":"pub","topic":"{topic}","kind":"{kind}","fields":{{"msg":"{msg}"}},"create":true"#),
@@ -337,6 +354,8 @@ fn two_sessions_bridged_relay_wake_survive_a_cut_and_answer_at_the_origin() {
     *into_b.lock().unwrap() = Some(in_b);
     pipe(out_a, into_b.clone(), from_a.clone());
     pipe(out_b, into_a.clone(), from_b.clone());
+    wait_hello(&from_a, 1);
+    wait_hello(&from_b, 1);
 
     // 1. A publish in A wakes B's subscriber, and is relayed, not re-sent.
     publish(&a, "handoff", "fyi", "first-handoff");
@@ -389,6 +408,7 @@ fn two_sessions_bridged_relay_wake_survive_a_cut_and_answer_at_the_origin() {
     let (bridge_a, out_a, in_a) = Bridge::start(&a, &state_a);
     *into_a.lock().unwrap() = Some(in_a);
     pipe(out_a, into_b.clone(), from_a.clone());
+    wait_hello(&from_a, 2);
     b.wait_for("the events published during the cut", |b| {
         count(&b.feed(), "during-cut-1") == 1 && count(&b.feed(), "during-cut-2") == 1
     });
