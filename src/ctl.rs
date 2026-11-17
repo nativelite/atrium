@@ -74,10 +74,11 @@ pub use reply::{
     IDLE_RENDER_MIN_MS,
 };
 pub use reply::{
-    reply_final, reply_metrics, reply_pong, with_mod_health, Metrics, ModHealth, PANE_STATES,
+    reply_attach, reply_final, reply_metrics, reply_pong, with_mod_health, Metrics, ModHealth,
+    PANE_STATES,
 };
 pub use request::{
-    parse_request, parse_spawn_size, AgentId, AnswerReq, AskReq, AskedReq, AuditReq, BoardOp,
-    BusOp, Cmd, CommandReq, HelloReq, InboxReq, KillReq, ReportReq, Request, RespawnReq, SendReq,
-    SpawnReq, SpawnSize, StatusReq, WhoReq, MAX_TTL_MS,
+    parse_request, parse_spawn_size, AgentId, AnswerReq, AskReq, AskedReq, AttachReq, AuditReq,
+    BoardOp, BusOp, Cmd, CommandReq, HelloReq, InboxReq, KillReq, ReportReq, Request, RespawnReq,
+    SendReq, SpawnReq, SpawnSize, StatusReq, WhoReq, MAX_TTL_MS,
 };

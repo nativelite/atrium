@@ -121,6 +121,9 @@ pub enum Cmd {
     /// The session's counters (panes by state, wakes, held inboxes, the bus):
     /// numbers only, token-free. The client renders them as Prometheus text.
     Metrics,
+    /// A ticket to attach a terminal to this session (`atrium attach`, W5):
+    /// an operator's verb only, in a session started `--attachable`.
+    Attach(AttachReq),
 }
 
 /// An `inbox` request's payload.
@@ -148,6 +151,15 @@ pub struct AskedReq {
     pub target: String,
     /// The ask's id, as the `ask` reply named it.
     pub id: u64,
+}
+
+/// An `attach` request's payload: what the client says of itself, for the
+/// audit log and for a later refusal ("attached by …"). Neither is trusted
+/// for anything else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachReq {
+    pub pid: Option<i64>,
+    pub tty: Option<String>,
 }
 
 /// A `who` request's payload.
@@ -197,6 +209,8 @@ impl Cmd {
             // A probe and a scrape: a version, an uptime and counts. No pane's
             // role, title or words are in either reply.
             Cmd::Ping | Cmd::Metrics => true,
+            // A ticket opens a terminal that types as the person at it.
+            Cmd::Attach(_) => false,
             Cmd::Board(op) => match op {
                 BoardOp::Get { .. } | BoardOp::List => true,
                 BoardOp::Set { .. }
@@ -399,6 +413,10 @@ impl Cmd {
             Cmd::Who(w) => ("who", format!("path={}", crate::audit::field_tail(&w.path))),
             Cmd::Ping => ("ping", String::new()),
             Cmd::Metrics => ("metrics", String::new()),
+            Cmd::Attach(a) => (
+                "attach",
+                crate::attach::describe_client("client", a.pid, a.tty.as_deref()),
+            ),
         }
     }
 }
@@ -1098,6 +1116,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             Cmd::Who(WhoReq { path })
         }
         Some("whoami") => Cmd::Whoami,
+        Some("attach") => Cmd::Attach(AttachReq {
+            pid: v.get("pid").and_then(Value::as_i64),
+            tty: v.get("tty").and_then(Value::as_str).map(str::to_string),
+        }),
         Some("inbox") => {
             refuse_target(&v, "inbox")?;
             let wait = v.get("wait").and_then(Value::as_bool).unwrap_or(false);

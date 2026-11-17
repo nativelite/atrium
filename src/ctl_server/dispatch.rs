@@ -397,6 +397,7 @@ fn dispatch_operator(
         Cmd::Answer(a) => answer(a, None, true, cx),
         Cmd::Asked(a) => asked(a, None, true, cx),
         Cmd::Who(w) => who(w, None, true, cx),
+        Cmd::Attach(a) => attach_ticket(label, &a),
         Cmd::Board(
             op @ (ctl::BoardOp::Set { .. }
             | ctl::BoardOp::Del { .. }
@@ -410,6 +411,20 @@ fn dispatch_operator(
             "{:?} is not open to operators",
             atrium::operator::verb(&other)
         )),
+    }
+}
+
+/// An operator's `attach`: a ticket from this session's attach point, if it
+/// has one ([`atrium::attach::ticket_for`]).
+fn attach_ticket(label: &str, req: &ctl::AttachReq) -> ctl::Reply {
+    #[cfg(unix)]
+    {
+        atrium::attach::ticket_for(atrium::attach::session().as_deref(), label, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (label, req);
+        ctl::reply_err("attach is not available on this platform yet")
     }
 }
 
@@ -581,6 +596,11 @@ pub(crate) fn dispatch_ctl(
         Cmd::Asked(a) => asked(a, caller, privileged, cx),
         Cmd::Who(w) => who(w, caller, privileged, cx),
         Cmd::Ping => ctl::reply_pong(uptime_ms()),
+        // A terminal that types as the person at it is an operator's to open
+        // (`dispatch_operator`): a pane is never handed one.
+        Cmd::Attach(_) => ctl::reply_err(
+            "attach is an operator's verb: a pane cannot open a terminal on its own session",
+        ),
         Cmd::Metrics => metrics(cx),
     }
 }
@@ -2051,6 +2071,9 @@ mod teammate_tests;
 
 #[cfg(test)]
 mod relay_tests;
+
+#[cfg(test)]
+mod attach_tests;
 
 #[cfg(test)]
 mod effect_tests {

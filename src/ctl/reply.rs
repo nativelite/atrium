@@ -165,6 +165,22 @@ pub enum Reply {
     /// `{"ok":true,"atrium":V,"uptime_ms":N,"panes":{<state>:N,…},…}` — the
     /// session's counters, for `metrics`.
     Metrics(Metrics),
+    /// `{"ok":true,"socket":P,"ticket":T}` — an `attach` granted: the attach
+    /// socket and the one-time ticket its first frame presents.
+    AttachTicket {
+        socket: String,
+        ticket: Secret,
+    },
+}
+
+/// A secret in a reply: written on the wire, never in a `{:?}`.
+#[derive(Clone, PartialEq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 /// The pane states a `metrics` reply counts under, in wire order: the status
@@ -550,6 +566,9 @@ impl Reply {
                 }
                 obj(pairs)
             }
+            Reply::AttachTicket { socket, ticket } => {
+                obj(vec![ok, ("socket", s(socket)), ("ticket", s(&ticket.0))])
+            }
             Reply::Pong { uptime_ms } => obj(vec![
                 ok,
                 ("atrium", s(env!("CARGO_PKG_VERSION"))),
@@ -655,6 +674,14 @@ pub fn reply_asked(pane: AgentId, id: u64, reply: Option<&str>) -> Reply {
         pane,
         id,
         reply: reply.map(str::to_string),
+    }
+}
+
+/// `{"ok":true,"socket":P,"ticket":T}` — an `attach` granted.
+pub fn reply_attach(socket: &str, ticket: String) -> Reply {
+    Reply::AttachTicket {
+        socket: socket.to_string(),
+        ticket: Secret(ticket),
     }
 }
 

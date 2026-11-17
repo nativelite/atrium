@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`atrium attach`: a terminal on a headless session** (PLAN 0.49.0 W5).
+  `fleet up <name> --headless --attachable` (unix) runs with no terminal until
+  `atrium attach` opens one on it: frames to it, keys from it, the layout at
+  its size. `Ctrl+A d` detaches and the session runs on at its `--size`.
+  - **Attaching is an operator's.** An attached terminal types as the person
+    at it, and every pane runs as the same user, so the attach socket
+    (`<ctl socket>.attach`, `0600`, peer uid checked) admits only a connection
+    presenting a one-time, 15-second ticket, which the new `attach` verb hands
+    an operator through the ctl channel. Audited under the operator's name. A
+    pane is never handed one. `--attachable` without an entry naming `attach`
+    is refused at launch.
+  - **One terminal at a time.** A second attach is refused, naming who is
+    attached and since when.
+  - **`Ctrl+A q` asks first** in an attachable session, since ending it ends
+    it for everyone; a second `Ctrl+A q` within 3 s quits.
+  - A fresh attach is repainted whole; a terminal that stops reading is
+    dropped behind (as a local one is) and let go after 10 s blocked.
+  - Needs nativelite-ipc 0.2.3 (`StreamListener`). Not on Windows yet.
 - **`atrium bridge`: chosen bus topics carried between sessions** (PLAN 0.49.0
   W4). A client of one session's ctl channel that writes one JSON line per
   event on its topics to stdout and injects the lines it reads on stdin with an

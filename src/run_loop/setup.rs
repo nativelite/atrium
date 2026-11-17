@@ -131,6 +131,7 @@ impl<'a> RunState<'a> {
             wake,
             keys,
             deliberate_exit: false,
+            quit_armed: None,
             mods: atrium::modstate::ModState::default(),
             teams: atrium::claude_teams::TeamWatch::new(),
         })

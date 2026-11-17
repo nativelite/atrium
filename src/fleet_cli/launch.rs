@@ -87,6 +87,51 @@ pub(crate) fn take_headless_flags(args: &[String]) -> Result<HeadlessFlags, Stri
     }
 }
 
+/// Take `fleet up`'s `--attachable` out of the tokens after the fleet's name.
+pub(crate) fn take_attachable(args: &[String]) -> (bool, Vec<String>) {
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|a| a.as_str() != "--attachable")
+        .cloned()
+        .collect();
+    (rest.len() != args.len(), rest)
+}
+
+/// What `--attachable` needs that the command line says: a headless session
+/// (an attached one is already its terminal's), on a platform with the attach
+/// socket. What it needs from the token file is checked once the operators
+/// are loaded ([`attach_operator_gate`]).
+pub(crate) fn attachable_gate(attachable: bool, headless: bool) -> Result<(), String> {
+    if !attachable {
+        return Ok(());
+    }
+    if !headless {
+        return Err(
+            "--attachable is for a session with no terminal of its own: add \
+                    --headless (atrium attach then opens one on it)"
+                .to_string(),
+        );
+    }
+    if cfg!(not(unix)) {
+        return Err("--attachable is not available on this platform yet".to_string());
+    }
+    Ok(())
+}
+
+/// An attachable session must have someone who may attach: an operator
+/// entry naming the `attach` verb. Otherwise nobody could, and the socket
+/// would be a door with no key; say so before anything starts.
+pub(crate) fn attach_operator_gate(ops: &atrium::operator::Operators) -> Result<(), String> {
+    if ops.iter().any(|o| o.verbs().iter().any(|v| v == "attach")) {
+        return Ok(());
+    }
+    Err(
+        "atrium fleet: --attachable needs an operator who may attach: an entry in the \
+         --operator-token-file naming the \"attach\" verb"
+            .to_string(),
+    )
+}
+
 /// What a headless launch must have before anything is started, or the line
 /// that refuses it. Pure: `allow_ctl` is the resolved control-plane switch
 /// (the flag or the fleet's key) and `yes` is whether `ATRIUM_YES` is set.

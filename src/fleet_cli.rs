@@ -22,13 +22,14 @@ pub(crate) fn fleet_cmd(args: &[String]) -> ExitCode {
                 // (so the fleet can coordinate over the control plane), `--trust
                 // <policy>`, `--max-depth`. Parsed with the shared parser, after
                 // `fleet up`'s own `--headless` / `--size` are taken out.
-                let parsed =
-                    launch::take_headless_flags(&args[2..]).and_then(|(headless, rest)| {
-                        atrium::ctl::parse_flags(&rest).map(|flags| (headless, flags))
-                    });
+                let (attachable, rest) = launch::take_attachable(&args[2..]);
+                let parsed = launch::take_headless_flags(&rest).and_then(|(headless, rest)| {
+                    launch::attachable_gate(attachable, headless.is_some())?;
+                    atrium::ctl::parse_flags(&rest).map(|flags| (headless, flags))
+                });
                 match parsed {
                     Ok((headless, (allow_ctl, max_depth, trust, rest))) if rest.is_empty() => {
-                        up::fleet_up_on(name, allow_ctl, max_depth, trust, headless)
+                        up::fleet_up_on(name, allow_ctl, max_depth, trust, headless, attachable)
                     }
                     Ok((_, (_, _, _, rest))) => {
                         eprintln!("atrium fleet up: unexpected argument {:?}", rest[0]);

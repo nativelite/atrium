@@ -231,3 +231,39 @@ fn a_fleet_agent_is_launched_without_the_flags_the_banner_ignored() {
         ]
     );
 }
+
+// -- --attachable ------------------------------------------------------------
+
+#[test]
+fn attachable_is_taken_out_and_needs_headless() {
+    let args: Vec<String> = ["--attachable", "--allow-ctl"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (on, rest) = super::take_attachable(&args);
+    assert!(on);
+    assert_eq!(rest, vec!["--allow-ctl".to_string()]);
+    assert!(!super::take_attachable(&rest).0);
+    assert!(super::attachable_gate(false, false).is_ok());
+    assert!(super::attachable_gate(true, false)
+        .unwrap_err()
+        .contains("--headless"));
+    #[cfg(unix)]
+    assert!(super::attachable_gate(true, true).is_ok());
+}
+
+#[test]
+fn attachable_needs_an_operator_who_may_attach() {
+    let token = "c1d9e07c35a24f68c1d9e07c35a24f68";
+    let ops = |verbs: &str| {
+        atrium::operator::Operators::parse(&format!(
+            r#"{{"operators":[{{"name":"desk","token":"{token}","verbs":[{verbs}]}}]}}"#
+        ))
+        .unwrap()
+    };
+    assert!(super::attach_operator_gate(&ops(r#""attach""#)).is_ok());
+    assert!(super::attach_operator_gate(&ops(r#""bus pub""#))
+        .unwrap_err()
+        .contains("\"attach\""));
+    assert!(super::attach_operator_gate(&atrium::operator::Operators::default()).is_err());
+}

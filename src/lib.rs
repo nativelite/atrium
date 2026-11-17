@@ -16,6 +16,7 @@
 //! modifies, or credentials them.
 
 pub mod argv;
+pub mod attach;
 pub mod attention;
 pub mod audit;
 pub mod bar;

@@ -298,6 +298,7 @@ No error prints a token, and none prints a `name` from the file either: an entry
 | `board set`, `board del`, `board claim`, `board release` | Write the board; the entry's `by` and a claim's holder are `operator:<name>`. |
 | `bus pub`, `bus resolve` | Publish (signed `operator:<name>`) and resolve decisions. The event wakes the agent panes subscribed to its topic; a pane it only addresses with `--to` is woken when the entry also names `send`. No wake is typed into a pane that is not an agent's. |
 | `bus relay` | Publish an event carried in from another session, with its origin and hop: what `atrium bridge` uses. Sent as `remote:<origin>`, woken like `bus pub`. Not implied by `bus pub`. See [Bridging sessions](#bridging-sessions-atrium-bridge). |
+| `attach` | A one-time ticket to open a terminal on the session (`atrium attach`), which then types as the person at it. Only in a session started `--headless --attachable`; refused while somebody is attached. See [Attaching a terminal](#attaching-a-terminal-atrium-attach). |
 | `answer`, `asked`, `who` | **Model output**: a pane's last answer, the reply to an ask, which panes edited a file. For any pane. Name them only for a caller that should read what the models wrote. |
 | `audit` | The whole audit log. |
 | `list`, `status`, `board get`, `board list`, `bus feed`, `bus topics`, `bus resolutions`, `ping`, `metrics` | The reads the endpoint serves to any caller. An operator gets them whether or not its entry names them, exactly as a caller with no token does. An entry with no verbs at all still has them. |
@@ -411,6 +412,17 @@ A `--decision` raised in one session appears in the other as an open decision. W
 - With `--state <file>` the bridge keeps its cursors and which local seqs hold which remote events, and a restarted bridge resumes from its cursor: what was published while it was down is sent once, nothing earlier is sent again.
 - An inbound event already relayed (same origin and seq), this session's own, or past `--max-hops` is dropped with one stderr line. So is a `resolve` for a decision this session never received.
 - An empty `bus feed` or `bus resolutions` pull is a poll and leaves no audit row; one that returned something is recorded.
+
+## Attaching a terminal: `atrium attach`
+
+A fleet started `fleet up <name> --headless --attachable` (unix) has no terminal until somebody attaches one, and then it is that terminal's: frames go to it, its keys come in, its window's size is the layout's. `Ctrl+A d` (or the terminal going away) detaches; the session runs on, headless again at its `--size`.
+
+- **Its own socket.** The ctl channel answers one request with one reply and cannot stream, so the screen and the keys go over `<ctl socket>.attach`, bound like the ctl socket (`0600`, every peer's uid checked, a live one never taken over) and removed when the session ends.
+- **Who may attach is the ctl channel's question.** Every pane runs as the same user and could connect to that socket, so the socket admits only a connection whose first frame presents a **ticket**: 32 bytes of OS entropy that `{"cmd":"attach"}` hands an **operator** whose entry names the `attach` verb, good once and for 15 seconds. A pane is never handed one. The request is audited under the operator's name with the client's pid and terminal.
+- **One at a time.** While a terminal is attached, `attach` is refused with who and since when (`operator:desk (pid 4242 on /dev/pts/3), attached 12m 5s ago`); detach there first.
+- **It types as the person at it.** Every key an attached session takes, it takes from the attached terminal, `Ctrl+A q` included, which asks first here (press it again within 3 s): ending the session ends it for everyone.
+- **A terminal that stops reading** is not waited for: the screen drops frames and repaints when it catches up, as for a local terminal, and one that blocks a write for 10 s is detached. A fresh attach is drawn whole.
+- `atrium attach --operator-token-file <file> [--operator <name>] [<pid> | --socket <ctl socket>]`; with neither, `ATRIUM_CTL`, else the one running session. The frames are `tag | u32 length | payload` (`H`ello, `K`eys, `R`esize, `D`etach from the terminal; `O`utput, `B`ye from the session), at most 1 MiB each.
 
 ## The mod: typed tools, the role section and subagent panes
 

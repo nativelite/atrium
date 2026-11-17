@@ -3,6 +3,9 @@
 use super::{Flow, RunState};
 use crate::*;
 
+/// How long a first `Ctrl+A q` in an attachable session waits for the second.
+const QUIT_CONFIRM: Duration = Duration::from_secs(3);
+
 impl RunState<'_> {
     /// Wait for a key or pane output — woken the moment either arrives — or at
     /// most a tick. `None` when the terminal is gone (the loop then ends).
@@ -59,6 +62,36 @@ impl RunState<'_> {
 
     /// One action from the scanner: the prompt's, an overlay's, or the panes'.
     fn handle_action(&mut self, action: Action) -> Flow {
+        // The host's two before anything else sees them: `Ctrl+A d`, and a
+        // quit that asks first (an attachable session goes on without you if
+        // you only meant to leave; ending it is for everyone).
+        match action {
+            Action::Detach => {
+                if let Err(why) = self.host.detach() {
+                    self.flash = Some((why.to_string(), Instant::now()));
+                }
+                self.force_repaint = true;
+                return Flow::Continue;
+            }
+            Action::Quit if self.host.quit_asks_first() => {
+                let confirmed = self
+                    .quit_armed
+                    .take()
+                    .is_some_and(|t| t.elapsed() < QUIT_CONFIRM);
+                if !confirmed {
+                    self.quit_armed = Some(Instant::now());
+                    self.flash = Some((
+                        "Ctrl+A q again ends this session for everyone; Ctrl+A d detaches \
+                         and leaves it running"
+                            .to_string(),
+                        Instant::now(),
+                    ));
+                    self.force_repaint = true;
+                    return Flow::Continue;
+                }
+            }
+            _ => self.quit_armed = None,
+        }
         // Keys that arrived in the same read as the `Ctrl+A :` that opened
         // the prompt belong to it (a paste or a fast typist), not the pane.
         if let (Some(_), Action::Forward(b)) = (&self.prompt, &action) {
@@ -183,6 +216,8 @@ impl RunState<'_> {
                 )
                 .apply(&mut self.renderer, &mut self.force_repaint);
             }
+            // Taken at the top of `handle_action`; never reaches here.
+            Action::Detach => {}
             Action::Quit => {
                 if std::env::var_os("ATRIUM_DEBUG").is_some() {
                     eprint!("[atrium-dbg quit-received]\r\n");

@@ -10,10 +10,13 @@
 //!
 //! Everything else in the loop is the same code on both: the panes and their
 //! emulators run, the ctl channel serves, the safety net ticks, and the
-//! session ends through the one teardown. A later `atrium attach` is a third
-//! answer to the same questions (a sink for [`Host::screen`], a timed read for
-//! [`Host::key_reader`], a size that can change for [`Host::size_watch`]); the
-//! loop does not need to learn about it.
+//! session ends through the one teardown. [`Host::Remote`] is the third
+//! answer (`fleet up --headless --attachable`, W5): nobody, until a terminal
+//! attaches through `atrium attach`, and then that terminal: a sink for
+//! [`Host::screen`], a timed read for [`Host::key_reader`], a size that
+//! follows the attached window for [`Host::size_watch`]. The loop learns two
+//! things about it only: a fresh attach is repainted whole
+//! ([`Host::take_fresh_attach`]), and `Ctrl+A d` detaches ([`Host::detach`]).
 
 use crate::*;
 
@@ -24,6 +27,14 @@ pub(crate) enum Host<'a> {
     /// No terminal: `atrium fleet up <name> --headless`. The size is what the
     /// panes are laid out in, since there is no window to measure.
     Headless { rows: u16, cols: u16 },
+    /// Headless, and attachable: `fleet up --headless --attachable`. Laid out
+    /// at `rows` x `cols` while nobody is attached.
+    #[cfg(unix)]
+    Remote {
+        rows: u16,
+        cols: u16,
+        point: std::sync::Arc<atrium::attach::AttachPoint>,
+    },
 }
 
 impl Host<'_> {
@@ -32,6 +43,8 @@ impl Host<'_> {
         match self {
             Host::Attached(term) => term.size().unwrap_or((24, 80)),
             Host::Headless { rows, cols } => (*rows, *cols),
+            #[cfg(unix)]
+            Host::Remote { rows, cols, .. } => (*rows, *cols),
         }
     }
 
@@ -40,6 +53,8 @@ impl Host<'_> {
         match self {
             Host::Attached(_) => atrium::screen::Screen::stdout(),
             Host::Headless { .. } => atrium::screen::Screen::discard(),
+            #[cfg(unix)]
+            Host::Remote { point, .. } => point.screen(),
         }
     }
 
@@ -50,6 +65,8 @@ impl Host<'_> {
         match self {
             Host::Attached(_) => atrium::screen::SizeWatch::start(initial),
             Host::Headless { .. } => atrium::screen::SizeWatch::fixed(initial),
+            #[cfg(unix)]
+            Host::Remote { point, .. } => point.size_watch(),
         }
     }
 
@@ -63,6 +80,13 @@ impl Host<'_> {
         match self {
             Host::Attached(term) => atrium::events::KeyReader::start(term.input(), bell).ok(),
             Host::Headless { .. } => None,
+            // The attached terminal's keys, and nothing (never an error)
+            // while nobody is attached: stdin is never touched.
+            #[cfg(unix)]
+            Host::Remote { point, .. } => {
+                point.set_bell(bell.clone());
+                atrium::events::KeyReader::start_with(point.key_source()?, bell).ok()
+            }
         }
     }
 
@@ -83,6 +107,12 @@ impl Host<'_> {
                 wake.wait(LOOP_TICK);
                 Some(Vec::new())
             }
+            // Only if the key thread could not start: then no keys at all.
+            #[cfg(unix)]
+            Host::Remote { .. } => {
+                wake.wait(LOOP_TICK);
+                Some(Vec::new())
+            }
         }
     }
 
@@ -95,6 +125,11 @@ impl Host<'_> {
                 std::io::ErrorKind::Unsupported,
                 "a headless session has no mouse",
             )),
+            #[cfg(unix)]
+            Host::Remote { point, .. } => {
+                point.set_mouse(on);
+                Ok(())
+            }
         }
     }
 
@@ -102,10 +137,53 @@ impl Host<'_> {
     /// clear it, so each is said once. Attached, the flash is left for the
     /// renderer, as always.
     pub(super) fn report_flash(&self, flash: &mut Option<(String, Instant)>) {
-        if let Host::Headless { .. } = self {
+        let barless = match self {
+            Host::Attached(_) => false,
+            Host::Headless { .. } => true,
+            // A bar while somebody is attached; stderr while nobody is.
+            #[cfg(unix)]
+            Host::Remote { point, .. } => point.attached().is_none(),
+        };
+        if barless {
             if let Some((note, _)) = flash.take() {
                 stderr_line(&note);
             }
+        }
+    }
+
+    /// True once per attach: a terminal just attached and has seen nothing,
+    /// so the whole view is drawn for it. Never on another host.
+    pub(super) fn take_fresh_attach(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Host::Remote { point, .. } => point.take_fresh(),
+            _ => false,
+        }
+    }
+
+    /// `Ctrl+A d`: let the attached terminal go, and the session run on.
+    /// `Err` with what to say on a host there is nothing to detach from.
+    pub(super) fn detach(&self) -> Result<(), &'static str> {
+        match self {
+            #[cfg(unix)]
+            Host::Remote { point, .. } => {
+                point.detach("detached; the session runs on");
+                Ok(())
+            }
+            _ => Err(
+                "Ctrl+A d detaches from a session started with --attachable; \
+                      this one is this terminal's (Ctrl+A q quits it)",
+            ),
+        }
+    }
+
+    /// Whether quitting from the keyboard ends a session other people may
+    /// still mean to use: an attachable one, where `Ctrl+A q` asks first.
+    pub(super) fn quit_asks_first(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Host::Remote { .. } => true,
+            _ => false,
         }
     }
 

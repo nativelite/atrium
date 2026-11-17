@@ -164,6 +164,14 @@ impl Screen {
         true
     }
 
+    /// Ask for a [`take_resync`](Self::take_resync) as if output had been
+    /// dropped: a terminal that just attached has seen none of it. Output is
+    /// discarded until then, exactly as after a real drop.
+    pub fn request_resync(&mut self) {
+        self.dropping = true;
+        self.buf.clear();
+    }
+
     /// Hand everything to the writer and wait up to `timeout` for the terminal
     /// to take it. Used once, at exit, so the restore sequences are delivered
     /// even if output was being discarded; a terminal that never reads again
@@ -271,9 +279,33 @@ impl SizeWatch {
         }
     }
 
+    /// A size set from outside, by the [`SizeSetter`] returned with it: an
+    /// attachable session's, whose size is the attached terminal's while one
+    /// is attached. No thread is started and no terminal is queried.
+    pub fn settable(initial: (u16, u16)) -> (SizeWatch, SizeSetter) {
+        let watch = SizeWatch::fixed(initial);
+        let setter = SizeSetter {
+            latest: watch.latest.clone(),
+        };
+        (watch, setter)
+    }
+
     /// The most recent size as `(rows, cols)`, or `None` if none is known.
     pub fn latest(&self) -> Option<(u16, u16)> {
         unpack(self.latest.load(Ordering::SeqCst))
+    }
+}
+
+/// Sets the size a [`SizeWatch::settable`] reports.
+#[derive(Clone)]
+pub struct SizeSetter {
+    latest: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl SizeSetter {
+    /// Report `(rows, cols)` from now on.
+    pub fn set(&self, size: (u16, u16)) {
+        self.latest.store(pack(size), Ordering::SeqCst);
     }
 }
 

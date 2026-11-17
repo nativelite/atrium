@@ -22,8 +22,10 @@ points at the page that documents the mechanism.
   `ATRIUM_YES=1 atrium fleet up <name> --headless`; see the README's headless
   section. A person who wants to see the panes still attaches through a
   terminal the container provides (`kubectl exec -it … -- atrium …`, with or
-  without an outer tmux). There is no `atrium attach` to a headless session
-  yet.
+  without an outer tmux). A headless fleet started `--attachable` can also be
+  attached to and detached from with `atrium attach` (see
+  [Attaching a terminal](control-plane.md#attaching-a-terminal-atrium-attach)),
+  `kubectl exec -it … -- atrium attach --operator-token-file …`.
 
 ## Starting it
 

@@ -466,6 +466,7 @@ fn one_of_each() -> Vec<(&'static str, Cmd)> {
         r#"{"cmd":"who","path":"src/x.rs"}"#,
         r#"{"cmd":"ping"}"#,
         r#"{"cmd":"metrics"}"#,
+        r#"{"cmd":"attach","pid":42,"tty":"/dev/pts/3"}"#,
     ];
     assert_eq!(lines.len(), VERBS.len());
     VERBS

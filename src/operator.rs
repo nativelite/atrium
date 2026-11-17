@@ -88,6 +88,7 @@ pub const VERBS: &[&str] = &[
     "who",
     "ping",
     "metrics",
+    "attach",
 ];
 
 /// The verbs whose reply carries a model's words or the paths it edited. Like
@@ -475,7 +476,7 @@ fn check_token(token: &str) -> Result<(), String> {
 /// a length difference is folded into the same accumulator as a byte
 /// difference. `black_box` keeps the compiler from turning the fold back into
 /// an early exit.
-fn ct_eq(presented: &[u8], stored: &[u8]) -> bool {
+pub fn ct_eq(presented: &[u8], stored: &[u8]) -> bool {
     if stored.is_empty() {
         return false;
     }
@@ -844,6 +845,10 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
         | Cmd::Report(_)
         | Cmd::Ping
         | Cmd::Metrics => Ok(()),
+        // The client's words are bounded and stripped where they are used
+        // (`attach::describe_client`); the tty is refused here if it is not
+        // plain, so the log never holds a sequence a terminal would act on.
+        Cmd::Attach(a) => a.tty.as_deref().map_or(Ok(()), |t| plain("a tty", t, 64)),
         // A verb added after this was written has not been read for what it
         // carries. Refused until it is added above.
         #[allow(
@@ -974,6 +979,9 @@ pub const MISPLACED: &str = "--operator-token-file goes first: \
 const BEFORE_BRIDGE: &str = "--operator-token-file goes after `bridge`, as the bridge's own: \
      atrium bridge --session <id> --operator-token-file <path> ...";
 
+const BEFORE_ATTACH: &str = "--operator-token-file goes after `attach`, as the client's own: \
+     atrium attach --operator-token-file <path> [--operator <name>] [<pid>]";
+
 const BEFORE_CTL: &str = "--operator-token-file goes after `ctl` for the client: \
      atrium ctl --operator-token-file <path> [--operator <name>] <verb> ...";
 
@@ -1075,6 +1083,9 @@ pub fn host_startup(args: Vec<String>) -> Result<Vec<String>, String> {
     if from_flag.is_some() && rest.first().map(String::as_str) == Some("bridge") {
         return Err(BEFORE_BRIDGE.to_string());
     }
+    if from_flag.is_some() && rest.first().map(String::as_str) == Some("attach") {
+        return Err(BEFORE_ATTACH.to_string());
+    }
     if hosts_no_session(&rest) {
         return Ok(rest);
     }
@@ -1093,8 +1104,8 @@ pub fn host_startup(args: Vec<String>) -> Result<Vec<String>, String> {
 fn hosts_no_session(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
-            "ctl" | "bridge" | "reap" | "config" | "mod" | "--version" | "-V" | "--help" | "-h"
-            | "--stdin-probe",
+            "ctl" | "bridge" | "attach" | "reap" | "config" | "mod" | "--version" | "-V" | "--help"
+            | "-h" | "--stdin-probe",
         ) => true,
         Some(a) if a == crate::reap::WATCHDOG_FLAG => true,
         Some("fleet") => args.get(1).map(String::as_str) != Some("up"),

@@ -154,6 +154,8 @@ struct RunState<'a> {
     /// leave through the same teardown but are NOT deliberate — the session was
     /// taken away, and the next launch should offer it back.
     deliberate_exit: bool,
+    /// An attachable session's first `Ctrl+A q`, waiting for the second.
+    quit_armed: Option<Instant>,
 }
 
 impl RunState<'_> {
@@ -712,6 +714,11 @@ impl RunState<'_> {
         //     the emulators — the scroll region, the focused passthrough pane,
         //     and (via reset + force_repaint) the tiled frame, any overlay and
         //     the bar. The mouse-off assertion may have been discarded too.
+        // A terminal that just attached has seen nothing: the same repaint,
+        // once the screen has delivered what was already queued.
+        if self.host.take_fresh_attach() {
+            self.out.request_resync();
+        }
         if self.out.take_resync() {
             let _ = write!(self.out, "\x1b[1;{}r\x1b[2J\x1b[H", self.rows - 1);
             if !self.views.any() && !self.windows[self.active].tiled() {

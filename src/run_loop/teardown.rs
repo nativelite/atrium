@@ -47,7 +47,12 @@ impl RunState<'_> {
             wake: _,
             mut keys,
             deliberate_exit,
+            quit_armed: _,
         } = self;
+        // The attach point leaves with the host (after the last frame below
+        // has reached an attached terminal); no new ticket from here on.
+        #[cfg(unix)]
+        atrium::attach::uninstall();
         let session_job = launch.job;
         let dbg = std::env::var_os("ATRIUM_DEBUG").is_some();
         // Stop reading keys before the caller restores the terminal.

@@ -209,7 +209,8 @@ Then drive it with the **`Ctrl+A`** prefix (press `Ctrl+A`, release, then a key)
 | `a` | the activity log: a scrollable, time-ordered merge of bus, board, and agent actions |
 | `?` | ask the focused agent what it is doing, what it needs and what blocks it; its mod answers from a fork of its own context, without interrupting it, and the reply opens as an overlay ([needs the mod](#install-the-mod)) |
 | `m` | toggle mouse capture (off by default: native selection). On: click focuses a tile, drag selects text within that tile and copies it on release (OSC 52, plus the system clipboard on Windows), wheel scrolls |
-| `x` / `q` | kill the focused pane / quit atrium |
+| `x` / `q` | kill the focused pane / quit atrium (in an [attached headless session](#running-many-agents-at-once), `q` asks first: press it again) |
+| `d` | detach, in a session opened with `atrium attach`: this terminal leaves and the session runs on |
 | `Ctrl+A` | send a literal `Ctrl+A` through to the pane |
 
 A pane whose process exits closes itself; when the last one exits, atrium exits.
@@ -346,9 +347,25 @@ on `SIGTERM`, `SIGINT` or `SIGHUP` (on Windows, Ctrl+C, Ctrl+Break or its
 console closing), through the same teardown as an attached session. Start it
 in a session of its own (`setsid`, a service unit, a container's init) if it
 should outlive the shell that started it (`nohup` alone is not enough: atrium
-takes `SIGHUP` itself, to tear its panes down). There is no `atrium attach` yet: a
-headless session cannot be looked at or typed into from a terminal, only
-reached through `ctl`. Running atrium in a container (the fixed control
+takes `SIGHUP` itself, to tear its panes down).
+
+**Attaching** to a headless session (unix): start it `--attachable`, and
+`atrium attach` opens your terminal on it, to watch and type, until `Ctrl+A d`
+detaches and leaves it running:
+
+```bash
+ATRIUM_YES=1 atrium --operator-token-file ops.json fleet up review-crew --headless --attachable
+atrium attach --operator-token-file ops.json            # the one running session
+atrium attach --operator-token-file ops.json 41234      # or by pid
+```
+
+An attached terminal types as the person at it, so attaching is an operator's:
+the token file must have an entry naming the `attach` verb, and the request is
+audited under that name. One terminal at a time; a second is refused, saying
+who is attached and since when. While attached the layout follows your window;
+detached it goes back to `--size`. `Ctrl+A q` in an attached session asks
+first, since ending it ends it for everyone. How it works:
+[attaching](docs/control-plane.md#attaching-a-terminal-atrium-attach). Running atrium in a container (the fixed control
 socket, probes, operator tokens, memory limits, what to persist) is in
 [docs/containers.md](docs/containers.md).
 
@@ -463,6 +480,7 @@ environment or in Claude Code's settings. Set Claude Code's
 | `atrium fleet up <name> --headless [--size <rows>x<cols>]` | the same with no terminal, reached through `atrium ctl` alone ([headless](#running-many-agents-at-once)) |
 | `atrium fleet init <template> [--agents N]` / `ls --templates` | start a project's `atrium.fleet.json` from a built-in reference fleet (`solo`, `pair`, `crew`) or one of your own from the global `fleet.json` ([templates](docs/fleets.md#templates)) |
 | `atrium ctl <cmd>` | drive the control plane from inside a pane ([reference](docs/control-plane.md)) |
+| `atrium attach --operator-token-file <file> [<pid>]` | open this terminal on a fleet started `--headless --attachable`; `Ctrl+A d` detaches ([attaching](docs/control-plane.md#attaching-a-terminal-atrium-attach)) |
 | `atrium bridge --session <id> --operator-token-file <file> [--topics …]` | carry chosen bus topics between sessions as line-JSON on stdin/stdout, for an adapter that owns the transport ([bridging](docs/control-plane.md#bridging-sessions-atrium-bridge)) |
 | `atrium mod install [--at <dir>]` / `off` / `status` | say yes to the mod: write the Claude Code plugin built into atrium to its folder, so claude panes report their status for certain (the first start offers this once) / say no / what is installed, and the answer that is kept |
 | `atrium config path` / `init [--at <path>]` | where the user-global config is read from / write a starter there (asks for the location on a first run; see [Config](#config)) |
@@ -573,9 +591,9 @@ win32-input-mode containment and running atrium nested inside another ConPTY,
 are in [docs/architecture.md](docs/architecture.md).
 
 **Deliberately out of scope in v1:** detaching from a running session and
-attaching to one (a fleet can *start* with no terminal, `fleet up --headless`,
-and be driven through `ctl`; a session started attached stays attached, and
-`atrium attach` does not exist yet), scrollback, and config files
+attaching to an attached one (a fleet started `--headless --attachable` can be
+attached to and detached from, `atrium attach`; a session started in a terminal
+stays in it), scrollback, and config files
 (later concerns); vendor integration beyond read-only status (pair with `akey`
 for keys and [`agtop`](https://github.com/nativelite/agtop) for a full session
 table); and agents launched *inside* a shell pane (`$ claude`), which atrium

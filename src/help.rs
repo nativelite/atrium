@@ -40,6 +40,7 @@ session flags:
 families:  atrium fleet --help     saved rosters: up, init, ls, clean
            atrium ctl --help       the control plane, from inside a pane
            atrium bridge --help    carry bus topics between sessions (line-JSON on stdio)
+           atrium attach --help    a terminal on a fleet started --headless --attachable
            atrium config --help    the user-global config.json
            atrium mod --help       the plugin a claude pane loads: install, status
            atrium recover --help   restore this project's last session
@@ -183,6 +184,10 @@ usage: atrium fleet <command> [args]    saved rosters of agents (atrium.fleet.js
                                     the control channel (--allow-ctl or the fleet's allow_ctl)
                                     and ATRIUM_YES=1, since there is nobody to ask. Ends when
                                     its last pane exits or on a termination signal
+  up <name> --headless --attachable [--size <rows>x<cols>] [session flags]
+                                    the same, and `atrium attach` may open a terminal on it
+                                    (unix): needs an --operator-token-file entry naming the
+                                    attach verb. Ctrl+A d detaches; Ctrl+A q asks first
   init <template> [--agents <N>]    write ./atrium.fleet.json from a built-in (solo, pair, crew)
                                     or one of your own fleets in the user-global fleet.json;
                                     --agents scales the builders; never overwrites

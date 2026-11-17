@@ -101,6 +101,9 @@ pub enum Action {
         row: u16,
     },
     Quit,
+    /// Detach the attached terminal and leave the session running —
+    /// `Ctrl+A d`, in a session started `--attachable` (W5).
+    Detach,
 }
 
 /// The scanner's arming state: idle, prefix seen (command pending), an arrow
@@ -213,6 +216,10 @@ impl PrefixScanner {
                         b'q' => {
                             flush(&mut run, &mut actions);
                             actions.push(Action::Quit);
+                        }
+                        b'd' => {
+                            flush(&mut run, &mut actions);
+                            actions.push(Action::Detach);
                         }
                         b'"' => {
                             flush(&mut run, &mut actions);
@@ -609,6 +616,7 @@ mod tests {
         assert_eq!(s.feed(b"\x01c"), vec![Action::NewPane]);
         assert_eq!(s.feed(b"\x01x"), vec![Action::KillPane]);
         assert_eq!(s.feed(b"\x01q"), vec![Action::Quit]);
+        assert_eq!(s.feed(b"\x01d"), vec![Action::Detach]);
         assert_eq!(s.feed(b"\x013"), vec![Action::SwitchTo(2)]);
     }
 

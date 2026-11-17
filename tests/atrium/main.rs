@@ -10,6 +10,7 @@
 
 mod support;
 
+mod attach;
 mod bridge;
 mod cli;
 mod ctl;

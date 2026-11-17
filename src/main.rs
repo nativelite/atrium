@@ -303,7 +303,7 @@ fn cap_trust_to_ancestor(mut trust: atrium::ctl::TrustMode) -> atrium::ctl::Trus
 fn offers_mod(args: &[String]) -> bool {
     let wants_help = |rest: &[String]| rest.iter().any(|a| atrium::help::wants(a));
     match args.first().map(String::as_str) {
-        Some("ctl" | "bridge" | "mod" | "config" | "reap") => false,
+        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "reap") => false,
         Some("recover") => !wants_help(&args[1..]) && !args.iter().any(|a| a == "--list"),
         Some("fleet") => {
             args.get(1).map(String::as_str) == Some("up")
@@ -393,7 +393,10 @@ fn launch() -> ExitCode {
     // any thread or pane exists, and on every path that can host a pane (a
     // plain launch, `up`, `fleet up`, `recover`). Not for `atrium ctl`, a
     // client inside a pane. `tmux_shim::outer_notice` remembers it for the bar.
-    if !matches!(args.first().map(String::as_str), Some("ctl" | "bridge")) {
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("ctl" | "bridge" | "attach")
+    ) {
         atrium::tmux_shim::hide_outer();
     }
     // Watchdog mode: a re-exec of atrium that outlives this session and cleans up
@@ -477,7 +480,7 @@ fn launch() -> ExitCode {
     // fleet defaults, in force for every launch path below. Not for the ctl
     // client, which runs inside panes many times a session and needs none of
     // it. A malformed file is an error here, never a silent default.
-    if !matches!(first, Some("ctl" | "bridge")) {
+    if !matches!(first, Some("ctl" | "bridge" | "attach")) {
         if let Err(e) = atrium::config::install_from_disk() {
             eprintln!("atrium: {e}");
             return ExitCode::FAILURE;
@@ -509,6 +512,16 @@ fn launch() -> ExitCode {
     // A client of a session's ctl channel too (W4): it hosts nothing.
     if args.first().map(String::as_str) == Some("bridge") {
         return atrium::bridge::bridge_cmd(&args[1..]);
+    }
+    // A terminal on a headless session (W5): a client too, hosting nothing.
+    if args.first().map(String::as_str) == Some("attach") {
+        #[cfg(unix)]
+        return atrium::attach::client_main(&args[1..]);
+        #[cfg(not(unix))]
+        {
+            eprintln!("atrium attach: not available on this platform yet");
+            return ExitCode::from(2);
+        }
     }
     // atrium's own `--identity <name>` / `-I <name>` is stripped off the front,
     // before the hosted command begins; it tags the initial agent pane and is

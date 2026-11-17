@@ -90,7 +90,7 @@ pub(crate) fn fleet_up(
     max_depth: usize,
     trust: atrium::ctl::TrustMode,
 ) -> ExitCode {
-    fleet_up_on(name, allow_ctl, max_depth, trust, None)
+    fleet_up_on(name, allow_ctl, max_depth, trust, None, false)
 }
 
 /// [`fleet_up`], attached (`headless` is `None`) or with no terminal at the
@@ -103,6 +103,7 @@ pub(super) fn fleet_up_on(
     max_depth: usize,
     trust: atrium::ctl::TrustMode,
     headless: Option<(u16, u16)>,
+    attachable: bool,
 ) -> ExitCode {
     // A crashed fleet in this project is offered back before a fresh one is
     // started over it — the same one prompt a plain launch gives. Not headless:
@@ -146,6 +147,11 @@ pub(super) fn fleet_up_on(
     if headless.is_some() {
         let yes = std::env::var_os("ATRIUM_YES").is_some();
         if let Err(line) = headless_gate(allow_ctl, yes) {
+            return fail(&line);
+        }
+    }
+    if attachable {
+        if let Err(line) = super::launch::attach_operator_gate(atrium::operator::session()) {
             return fail(&line);
         }
     }
@@ -213,7 +219,31 @@ pub(super) fn fleet_up_on(
         Ok(teardown) => teardown,
         Err(line) => return fail(&line),
     };
-    run_fleet(launch, max_depth, teardown, headless)
+    run_fleet(launch, max_depth, teardown, headless, attachable)
+}
+
+/// Bind this session's attach socket beside its ctl socket and make it the
+/// session's (`atrium::attach::install`), laid out at `home` while detached.
+#[cfg(unix)]
+fn bind_attach_point(
+    home: (u16, u16),
+) -> Result<std::sync::Arc<atrium::attach::AttachPoint>, String> {
+    let ctl = crate::CTL_ADDRESS
+        .get()
+        .ok_or("atrium fleet: --attachable cannot start: the ctl channel is not bound")?;
+    let path = atrium::attach::socket_for(ctl);
+    let point = atrium::attach::AttachPoint::bind(&path, home)
+        .map_err(|e| format!("atrium fleet: --attachable cannot bind {path}: {e}"))?;
+    crate::run_loop::stderr_line(&format!(
+        "attachable: atrium attach --operator-token-file <file> {}",
+        std::process::id()
+    ));
+    Ok(atrium::attach::install(point))
+}
+
+#[cfg(not(unix))]
+fn bind_attach_point(_home: (u16, u16)) -> Result<(), String> {
+    Err("atrium fleet: --attachable is not available on this platform yet".to_string())
 }
 
 /// Print `line` and fail the launch.
@@ -528,9 +558,10 @@ fn run_fleet(
     max_depth: usize,
     teardown: Option<Teardown>,
     headless: Option<(u16, u16)>,
+    attachable: bool,
 ) -> ExitCode {
     let cwd = launch.cwd.clone();
-    let exit = run_session(launch, max_depth, headless);
+    let exit = run_session(launch, max_depth, headless, attachable);
     // After the run loop has restored the normal screen (or never left it).
     // Each worktree is removed ONLY if clean and fully merged; anything with
     // uncommitted or unmerged work is kept and its path + branch reported, so
@@ -546,7 +577,12 @@ fn run_fleet(
 /// Enter the terminal (or take none: `headless` is the `(rows, cols)` a
 /// session with no terminal runs at), spawn the approved roster into one
 /// tiled window and run the session.
-fn run_session(launch: FleetLaunch, max_depth: usize, headless: Option<(u16, u16)>) -> ExitCode {
+fn run_session(
+    launch: FleetLaunch,
+    max_depth: usize,
+    headless: Option<(u16, u16)>,
+    attachable: bool,
+) -> ExitCode {
     let FleetLaunch {
         name,
         cwd,
@@ -634,9 +670,21 @@ fn run_session(launch: FleetLaunch, max_depth: usize, headless: Option<(u16, u16
     // New panes / splits opened later host a shell under the fleet's default
     // identity — a scratch pane in-role, not another copy of an agent.
     let scratch = vec![default_shell()];
-    let host = match term.as_mut() {
-        Some(term) => crate::run_loop::Host::Attached(term),
-        None => crate::run_loop::Host::Headless { rows, cols },
+    // Attachable: the attach socket beside the ctl socket, bound now that the
+    // panes exist and before the loop serves the first `attach`.
+    let remote = if attachable {
+        match bind_attach_point((rows, cols)) {
+            Ok(point) => Some(point),
+            Err(line) => return fail(&line),
+        }
+    } else {
+        None
+    };
+    let host = match (term.as_mut(), remote) {
+        (Some(term), _) => crate::run_loop::Host::Attached(term),
+        #[cfg(unix)]
+        (None, Some(point)) => crate::run_loop::Host::Remote { rows, cols, point },
+        _ => crate::run_loop::Host::Headless { rows, cols },
     };
     // ctl is opt-in for a fleet too (`atrium fleet up <name> --allow-ctl`), so the
     // roster can coordinate over the board/bus; without the flag it runs as before.
