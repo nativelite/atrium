@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`atrium bridge`: chosen bus topics carried between sessions** (PLAN 0.49.0
+  W4). A client of one session's ctl channel that writes one JSON line per
+  event on its topics to stdout and injects the lines it reads on stdin with an
+  operator token, so two sessions, on one machine or across machines, share a
+  bus. atrium opens no network listener for it: the transport between bridges
+  (NATS, Kafka, a WebSocket, TLS) is an adapter's, outside the tree.
+  - **The line format** is `{"v":1,"type":"hello"|"event"|"resolve"|"gap",…}`;
+    an event carries `origin` (`<session>/<pane label>`, the bridge's
+    `--session`) and `hop`. An event that came in through a bridge is never
+    sent out again, and an inbound one at `--max-hops` (default 2, ceiling 8)
+    is dropped, so bridges cannot loop.
+  - **A decision crosses and its answer comes back.** A `--decision` raised in
+    one session is open in the other; answering it there resolves it where it
+    was raised. An answer the bridge relayed in itself is not sent back.
+  - **It resumes.** With `--state <file>` a restarted bridge sends what was
+    published while it was down, once, and nothing earlier again; replayed
+    inbound lines are dropped by origin and seq.
+- **`bus relay`, an operator verb (write).** Publish an event carried in from
+  another session with its origin and hop. Sent as `remote:<origin>`, so a wake
+  reads `from teammate "remote:build-a/dev_1"` and the from-keyed rate cap gives
+  each remote pane its own budget; audited as `relay <topic> <kind> origin=…
+  hop=… fields=N`. Refused for a pane, and not implied by `bus pub`. The origin's
+  session is `[a-z0-9-]{1,48}` and its pane label plain text of at most 64
+  characters with no `/`.
+- **`bus resolutions [--since <ms>]`, a token-free read**: the decisions
+  answered after a cursor, with who answered and when. `bus resolve` and the
+  bus panel's `r` now record both (`resolved_by`, `resolved_at`).
+- **A feed that fell behind says what it lost.** A `bus feed` whose cursor is
+  behind the 512-event ring adds `"lost":{"from":…,"to":…}`; a reader that kept
+  up gets the reply it always had.
+
+### Changed
+- **An empty anonymous `bus feed` or `bus resolutions` pull leaves no audit
+  row**, as an empty `inbox` already did: a bridge follows the bus a few times
+  a second. A pull that returned something, and every operator read, is still
+  recorded.
+- **The bus event gains `origin`, `hop`, `resolved_at` and `resolved_by`**
+  (nativelite-abus 0.3.0). They are written only when set, so a local,
+  unanswered event and the `ATRIUM_BUS` file keep their shape, and a 0.2 bus
+  file loads unchanged.
+
+### Fixed
+- **A checkout builds on Rust 1.100.** nativelite-pty and nativelite-rawterm
+  declared `open`, `read` and `write` with Rust types where C has `char *`,
+  `void *` and a variadic `open`; Rust 1.100 refuses the `open` outright
+  (`invalid_runtime_symbol_definitions`). crates.io installs were unaffected
+  only because cargo caps dependency lints.
+- **The impostor tests pass on a multicall coreutils** (uutils, Ubuntu 26.04),
+  where `/bin/sleep` reached through a symlink named something else exits at
+  once as an unknown utility.
+
 ## [0.48.0] - 2026-11-16
 
 ### Added

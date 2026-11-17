@@ -129,7 +129,11 @@ not provide that, so inside one:
 
 ## What a session does not do
 
-- It does not talk to another session. The board and the bus live in one
-  process; bridging the bus between sessions is planned as `atrium bridge`,
-  speaking a line protocol to an adapter that owns the transport and TLS.
+- It does not talk to another session by itself. The board and the bus live
+  in one process. `atrium bridge` carries chosen bus topics between sessions
+  as line-JSON on its stdin and stdout, and an adapter you run beside it owns
+  the transport and TLS (see [Bridging sessions](control-plane.md#bridging-sessions-atrium-bridge)).
+  In a container, run the bridge as a sidecar sharing the control socket's
+  volume, with its own copy of an operator token naming `bus relay` and
+  `bus resolve`. The board is not bridged.
 - It opens no network listener. Everything above is a local socket and files.

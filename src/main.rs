@@ -303,7 +303,7 @@ fn cap_trust_to_ancestor(mut trust: atrium::ctl::TrustMode) -> atrium::ctl::Trus
 fn offers_mod(args: &[String]) -> bool {
     let wants_help = |rest: &[String]| rest.iter().any(|a| atrium::help::wants(a));
     match args.first().map(String::as_str) {
-        Some("ctl" | "mod" | "config" | "reap") => false,
+        Some("ctl" | "bridge" | "mod" | "config" | "reap") => false,
         Some("recover") => !wants_help(&args[1..]) && !args.iter().any(|a| a == "--list"),
         Some("fleet") => {
             args.get(1).map(String::as_str) == Some("up")
@@ -393,7 +393,7 @@ fn launch() -> ExitCode {
     // any thread or pane exists, and on every path that can host a pane (a
     // plain launch, `up`, `fleet up`, `recover`). Not for `atrium ctl`, a
     // client inside a pane. `tmux_shim::outer_notice` remembers it for the bar.
-    if args.first().map(String::as_str) != Some("ctl") {
+    if !matches!(args.first().map(String::as_str), Some("ctl" | "bridge")) {
         atrium::tmux_shim::hide_outer();
     }
     // Watchdog mode: a re-exec of atrium that outlives this session and cleans up
@@ -477,7 +477,7 @@ fn launch() -> ExitCode {
     // fleet defaults, in force for every launch path below. Not for the ctl
     // client, which runs inside panes many times a session and needs none of
     // it. A malformed file is an error here, never a silent default.
-    if first != Some("ctl") {
+    if !matches!(first, Some("ctl" | "bridge")) {
         if let Err(e) = atrium::config::install_from_disk() {
             eprintln!("atrium: {e}");
             return ExitCode::FAILURE;
@@ -505,6 +505,10 @@ fn launch() -> ExitCode {
     // program — dispatch it before flag parsing too.
     if args.first().map(String::as_str) == Some("ctl") {
         return atrium::ctl::ctl_cmd(&args[1..]);
+    }
+    // A client of a session's ctl channel too (W4): it hosts nothing.
+    if args.first().map(String::as_str) == Some("bridge") {
+        return atrium::bridge::bridge_cmd(&args[1..]);
     }
     // atrium's own `--identity <name>` / `-I <name>` is stripped off the front,
     // before the hosted command begins; it tags the initial agent pane and is

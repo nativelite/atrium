@@ -10,6 +10,7 @@
 
 mod support;
 
+mod bridge;
 mod cli;
 mod ctl;
 mod fleet;

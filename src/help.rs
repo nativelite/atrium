@@ -15,7 +15,7 @@ atrium {v} — one terminal, many agents
 
 usage: atrium [session flags] [command [args...]]   host a command in a pane (default: your shell)
        atrium [session flags] up <fleet>            launch a saved fleet (session flags go first)
-       atrium <family> ...                          fleet | ctl | config | mod | recover | reap
+       atrium <family> ...                          a family: see families, below
 
 session flags:
   --trust [<policy>]        the mode spawned agents run in, and their ceiling: plan (read-only) |
@@ -39,6 +39,7 @@ session flags:
 
 families:  atrium fleet --help     saved rosters: up, init, ls, clean
            atrium ctl --help       the control plane, from inside a pane
+           atrium bridge --help    carry bus topics between sessions (line-JSON on stdio)
            atrium config --help    the user-global config.json
            atrium mod --help       the plugin a claude pane loads: install, status
            atrium recover --help   restore this project's last session

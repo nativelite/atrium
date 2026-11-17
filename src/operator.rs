@@ -971,6 +971,9 @@ pub const MISPLACED: &str = "--operator-token-file goes first: \
 
 /// The flag before the word `ctl`: it would be taken as the host's and
 /// dropped, and the request sent without the credential.
+const BEFORE_BRIDGE: &str = "--operator-token-file goes after `bridge`, as the bridge's own: \
+     atrium bridge --session <id> --operator-token-file <path> ...";
+
 const BEFORE_CTL: &str = "--operator-token-file goes after `ctl` for the client: \
      atrium ctl --operator-token-file <path> [--operator <name>] <verb> ...";
 
@@ -1069,6 +1072,9 @@ pub fn host_startup(args: Vec<String>) -> Result<Vec<String>, String> {
     if from_flag.is_some() && rest.first().map(String::as_str) == Some("ctl") {
         return Err(BEFORE_CTL.to_string());
     }
+    if from_flag.is_some() && rest.first().map(String::as_str) == Some("bridge") {
+        return Err(BEFORE_BRIDGE.to_string());
+    }
     if hosts_no_session(&rest) {
         return Ok(rest);
     }
@@ -1087,7 +1093,7 @@ pub fn host_startup(args: Vec<String>) -> Result<Vec<String>, String> {
 fn hosts_no_session(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
-            "ctl" | "reap" | "config" | "mod" | "--version" | "-V" | "--help" | "-h"
+            "ctl" | "bridge" | "reap" | "config" | "mod" | "--version" | "-V" | "--help" | "-h"
             | "--stdin-probe",
         ) => true,
         Some(a) if a == crate::reap::WATCHDOG_FLAG => true,

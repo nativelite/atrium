@@ -463,6 +463,7 @@ environment or in Claude Code's settings. Set Claude Code's
 | `atrium fleet up <name> --headless [--size <rows>x<cols>]` | the same with no terminal, reached through `atrium ctl` alone ([headless](#running-many-agents-at-once)) |
 | `atrium fleet init <template> [--agents N]` / `ls --templates` | start a project's `atrium.fleet.json` from a built-in reference fleet (`solo`, `pair`, `crew`) or one of your own from the global `fleet.json` ([templates](docs/fleets.md#templates)) |
 | `atrium ctl <cmd>` | drive the control plane from inside a pane ([reference](docs/control-plane.md)) |
+| `atrium bridge --session <id> --operator-token-file <file> [--topics …]` | carry chosen bus topics between sessions as line-JSON on stdin/stdout, for an adapter that owns the transport ([bridging](docs/control-plane.md#bridging-sessions-atrium-bridge)) |
 | `atrium mod install [--at <dir>]` / `off` / `status` | say yes to the mod: write the Claude Code plugin built into atrium to its folder, so claude panes report their status for certain (the first start offers this once) / say no / what is installed, and the answer that is kept |
 | `atrium config path` / `init [--at <path>]` | where the user-global config is read from / write a starter there (asks for the location on a first run; see [Config](#config)) |
 | `atrium recover [--list \| --snapshot <path>]` | restore this project's last session — also offered automatically when a launch finds one that crashed ([session recovery](docs/session-recovery.md)) |

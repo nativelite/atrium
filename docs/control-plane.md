@@ -77,6 +77,7 @@ Targets are a pane **id** (its numeric agent id) or a **role** label (`dev_1`); 
 | `atrium ctl bus sub <topic…>` / `unsub [<topic…>]` | Subscribe (merged; `*` = firehose) or unsubscribe (empty ⇒ all) the caller. Subscribing opts you into wakes: an event on that topic is typed into your pane once you are idle. | `{"ok":true,"subscribed":["deploy","*"]}` |
 | `atrium ctl bus feed [--since <seq>]` | Pull the caller's subscribed events with `seq > since` (no echo of your own); returns a `cursor` to resume from. | `{"ok":true,"feed":[{"seq":7,"topic":"deploy",…}],"cursor":7}` |
 | `atrium ctl bus resolve <seq>` | Mark a `decision_needed` event answered (clears the bar/panel escalation). | `{"ok":true,"seq":7,"resolved":true}` |
+| `atrium ctl bus resolutions [--since <ms>]` | Decisions answered after a cursor, with who answered: what a bridge reads to carry an answer back. Token-free. | `{"ok":true,"resolutions":[{"seq":41,"resolved_at":1794932900000,"by":"lead"}],"cursor":1794932900000}` |
 | `atrium ctl bus topics` | List the active topics with how many panes subscribe to each — discoverability before you `sub`. | `{"ok":true,"topics":[{"topic":"deploy","subs":2},…]}` |
 | `atrium ctl ping [--timeout <ms>]` | Is the session answering? Exit `0` when its run loop replied, exit `1` with one line (no endpoint, connection refused, timeout) otherwise; never waits past the timeout (1000 ms by default, 30000 at most). Needs no token; made for a liveness probe (see [reading from a host](#reading-the-control-plane-from-a-host)). | `{"ok":true,"atrium":"0.47.0","uptime_ms":90500}` |
 | `atrium ctl metrics` | The session's counters in the Prometheus text exposition format (`--json`: the raw reply): panes by state, wakes delivered, held inboxes, bus depth and last seq, open decisions, uptime. Counts only; needs no token. | `atrium_panes{state="working"} 2` … or `{"ok":true,"atrium":"0.47.0","uptime_ms":90500,"panes":{…},…}` |
@@ -296,9 +297,10 @@ No error prints a token, and none prints a `name` from the file either: an entry
 | `spawn` | Opens a worker in a new window, as a top-level caller: depth 1, no parent (see below). |
 | `board set`, `board del`, `board claim`, `board release` | Write the board; the entry's `by` and a claim's holder are `operator:<name>`. |
 | `bus pub`, `bus resolve` | Publish (signed `operator:<name>`) and resolve decisions. The event wakes the agent panes subscribed to its topic; a pane it only addresses with `--to` is woken when the entry also names `send`. No wake is typed into a pane that is not an agent's. |
+| `bus relay` | Publish an event carried in from another session, with its origin and hop: what `atrium bridge` uses. Sent as `remote:<origin>`, woken like `bus pub`. Not implied by `bus pub`. See [Bridging sessions](#bridging-sessions-atrium-bridge). |
 | `answer`, `asked`, `who` | **Model output**: a pane's last answer, the reply to an ask, which panes edited a file. For any pane. Name them only for a caller that should read what the models wrote. |
 | `audit` | The whole audit log. |
-| `list`, `status`, `board get`, `board list`, `bus feed`, `bus topics`, `ping`, `metrics` | The reads the endpoint serves to any caller. An operator gets them whether or not its entry names them, exactly as a caller with no token does. An entry with no verbs at all still has them. |
+| `list`, `status`, `board get`, `board list`, `bus feed`, `bus topics`, `bus resolutions`, `ping`, `metrics` | The reads the endpoint serves to any caller. An operator gets them whether or not its entry names them, exactly as a caller with no token does. An entry with no verbs at all still has them. |
 
 Nothing is granted by default and there is no wildcard: a write the entry does not name is refused. `audit` is a read with two views: named, it is the whole log; not named, it is the empty list a caller with no credential gets.
 
@@ -361,6 +363,53 @@ On the wire it is one more field of the one-line request: `{"operator_token":"�
 - **The token is the whole credential.** Anything that can reach the control channel and present it is that operator, a pane included. The channel itself admits only the same user (a `0600` socket with a peer-credential check; a pipe whose ACL names the logon session), so an operator at another machine reaches it through something you put in front of it. Give each caller its own entry with the fewest verbs, so the audit log names who did what and a leaked token is one line to remove.
 - **An operator with `send` can make any agent do what that agent's trust mode allows, and no more.** `send` types a prompt into an agent's pane as the human would, and the agent acts on it under the mode it was started with. In a `skip` session that is anything; in a `plan` session it is reading. The launch trust is the ceiling, which is why an operator can never raise it, and why the text is refused for a pane that is not an agent's: a shell has no mode. What this does not cover: whatever an agent CLI's input line treats specially in the middle of a prompt (atrium's header is the first thing in it; what the CLI makes of the rest is the CLI's), and a pane whose command is an agent's name but resolves to something else on `PATH`. The first is the agent's input handling; the second is whoever controls `PATH` and the working directory of the hosting atrium.
 - **`kill` and `respawn` reach the human's own panes.** An operator that holds them can end the session.
+
+## Bridging sessions: `atrium bridge`
+
+The bus is one session's. `atrium bridge` carries chosen topics between sessions: on one machine, across machines, or between containers. It is a **client** of a session's ctl channel, not part of the session: atrium opens no network listener for it, and the bridge holds no pane token.
+
+```bash
+atrium bridge --session build-a --operator-token-file bridge.token \
+              --topics handoff,review [--max-hops 2] [--poll-ms 250] [--state bridge-state.json]
+```
+
+- **Outbound** it follows the bus with the token-free reads (`bus feed`, `bus resolutions`) and writes one JSON line per event on its topics to **stdout**.
+- **Inbound** it reads JSON lines on **stdin** and injects each with its operator token: `bus relay` for an event, `bus resolve` for an answer.
+- The transport between bridges (NATS, Kafka, a WebSocket, TLS) is an **adapter's** job: the adapter starts the bridge as a child and owns its pipes. atrium ships no adapter.
+- Run it inside a pane of the session, or with `ATRIUM_CTL` naming the session's socket (see [A stable endpoint](#a-stable-endpoint---ctl-socket)).
+- Its operator entry should name exactly `bus relay` and `bus resolve`, plus `send` only if remote events may wake panes they address with `--to`.
+
+### The line format
+
+One object per line, both directions, at most 64 KiB:
+
+```text
+{"v":1,"type":"hello","session":"build-a","atrium":"0.49.0","topics":["handoff"],"resume_from":17}
+{"v":1,"type":"event","origin":"build-a/dev_1","hop":0,"seq":42,"topic":"handoff","kind":"fyi","ts":1794932863234,"fields":{"msg":"merged"}}
+{"v":1,"type":"resolve","origin":"build-a","seq":41}
+{"v":1,"type":"gap","origin":"build-a","from":300,"to":340}
+```
+
+- `origin` on an event is `<session>/<pane label>`, where it was first published; `<session>` is the bridge's `--session` (atrium has no session name of its own). On a `resolve` or a `gap` it is the session whose seqs are meant.
+- `hop` counts bridges crossed. An event that came in through a bridge is **never sent out again**, so two bridged sessions cannot loop; an inbound event at `--max-hops` is dropped (8 is the ceiling for any setting).
+- `gap` says the bridge's cursor fell behind the bus's 512-event ring and those seqs were lost.
+
+### What a relayed event is
+
+- It is stored with `origin` and `hop` (abus 0.3), sent as `remote:<origin>`, and **woken like any operator's publish**: the agent panes subscribed to its topic, never a shell (see [Where an operator's text may land](#where-an-operators-text-may-land)). The wake reads `from teammate "remote:build-a/dev_1"`.
+- The bus's rate cap is keyed on the sender, so **each remote pane has its own budget**: one chatty remote pane does not silence another.
+- It is audited as `operator:<name>` with `relay <topic> <kind> origin=<o> hop=<h> fields=N`.
+- Only `bus relay` sets an origin; a pane's `bus pub` cannot pass itself off as remote, and a pane cannot relay.
+
+### Decisions across sessions
+
+A `--decision` raised in one session appears in the other as an open decision. Whoever answers it (a person with `r` in the bus panel, a pane, an operator) has the answer **carried back to where it was raised**: `bus resolve` now records who answered and when, `bus resolutions --since <ms>` is the cursor the bridge reads, and the origin's bridge resolves its own event. An answer the bridge relayed in itself is not sent back.
+
+### Resuming, and what is dropped
+
+- With `--state <file>` the bridge keeps its cursors and which local seqs hold which remote events, and a restarted bridge resumes from its cursor: what was published while it was down is sent once, nothing earlier is sent again.
+- An inbound event already relayed (same origin and seq), this session's own, or past `--max-hops` is dropped with one stderr line. So is a `resolve` for a decision this session never received.
+- An empty `bus feed` or `bus resolutions` pull is a poll and leaves no audit row; one that returned something is recorded.
 
 ## The mod: typed tools, the role section and subagent panes
 
