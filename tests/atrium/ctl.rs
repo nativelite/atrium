@@ -1649,7 +1649,7 @@ fn the_tmux_shim_serves_claude_code_2_1_325s_placeholder_and_respawn() {
             format!(
                 "tmux -S sock set-option -p -t {pct}1 pane-border-format {q}#[fg=blue,bold] #{{pane_title}} #[default]{q}"
             ),
-            format!("tmux -S sock set-option -w -t @0 pane-border-status top"),
+            "tmux -S sock set-option -w -t @0 pane-border-status top".to_string(),
             format!("tmux -S sock list-panes -t @0 -F {q}#{{pane_id}}=#{{pane_title}}/H{q}"),
             format!("tmux -S sock set-option -p -t {pct}1 remain-on-exit failed"),
             format!("tmux -S sock respawn-pane -k -t {pct}1 -- \"{teammate}\""),

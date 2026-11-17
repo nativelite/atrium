@@ -1399,9 +1399,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("atrium");
-        std::os::unix::fs::symlink("/bin/sleep", &fake).unwrap();
+        // The impostor runs /bin/sh (dash), not /bin/sleep: on a multicall coreutils
+        // (uutils on Ubuntu 26.04) /bin/sleep picks its applet from argv[0], so a
+        // symlink named after something else exits at once as an unknown utility.
+        // `; :` keeps dash from exec-ing the sleep, so the impostor stays the process.
+        std::os::unix::fs::symlink("/bin/sh", &fake).unwrap();
         let mut child = std::process::Command::new(&fake)
-            .arg("5")
+            .args(["-c", "sleep 5; :"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()

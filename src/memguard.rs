@@ -1167,9 +1167,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("rustc");
-        std::os::unix::fs::symlink("/bin/sleep", &fake).unwrap();
+        // The impostor runs /bin/sh (dash), not /bin/sleep: on a multicall coreutils
+        // (uutils on Ubuntu 26.04) /bin/sleep picks its applet from argv[0], so a
+        // symlink named after something else exits at once as an unknown utility.
+        // `; :` keeps dash from exec-ing the sleep, so the impostor stays the process.
+        std::os::unix::fs::symlink("/bin/sh", &fake).unwrap();
         let mut cmd = std::process::Command::new(&fake);
-        cmd.arg("30");
+        cmd.args(["-c", "sleep 30; :"]);
         // Its own session, as every pane is: the session id is its pid.
         // SAFETY: setsid is async-signal-safe and touches no Rust state.
         unsafe {
@@ -1227,9 +1231,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("rustc");
-        std::os::unix::fs::symlink("/bin/sleep", &fake).unwrap();
+        // The impostor runs /bin/sh (dash), not /bin/sleep: on a multicall coreutils
+        // (uutils on Ubuntu 26.04) /bin/sleep picks its applet from argv[0], so a
+        // symlink named after something else exits at once as an unknown utility.
+        // `; :` keeps dash from exec-ing the sleep, so the impostor stays the process.
+        std::os::unix::fs::symlink("/bin/sh", &fake).unwrap();
         let mut pane = std::process::Command::new("/bin/sh");
-        pane.args(["-c", &format!("setsid '{}' 30 & wait", fake.display())]);
+        pane.args([
+            "-c",
+            &format!("setsid '{}' -c 'sleep 30; :' & wait", fake.display()),
+        ]);
         // SAFETY: setsid is async-signal-safe and touches no Rust state.
         unsafe {
             pane.pre_exec(|| {
