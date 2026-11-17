@@ -817,3 +817,11 @@ pub(crate) fn stages(pending: &[PendingSend]) -> Vec<(AgentId, SendOrigin, &'sta
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl PendingSend {
+    /// For tests outside this module: who a queued send is for, and its text.
+    pub(crate) fn peek(&self) -> (AgentId, &str) {
+        (self.target, &self.text)
+    }
+}

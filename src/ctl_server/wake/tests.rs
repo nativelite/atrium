@@ -15,6 +15,10 @@ fn event(topic: &str, kind: atrium::bus::Kind, fields: &[(&str, &str)]) -> atriu
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
         resolved: false,
+        resolved_at: None,
+        resolved_by: None,
+        origin: None,
+        hop: 0,
     }
 }
 

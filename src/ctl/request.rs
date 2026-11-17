@@ -205,11 +205,12 @@ impl Cmd {
                 | BoardOp::Release { .. } => false,
             },
             Cmd::Bus(op) => match op {
-                BusOp::Feed { .. } | BusOp::Topics => true,
+                BusOp::Feed { .. } | BusOp::Topics | BusOp::Resolutions { .. } => true,
                 BusOp::Pub { .. }
                 | BusOp::Sub { .. }
                 | BusOp::Unsub { .. }
-                | BusOp::Resolve { .. } => false,
+                | BusOp::Resolve { .. }
+                | BusOp::Relay { .. } => false,
             },
         }
     }
@@ -316,6 +317,20 @@ impl Cmd {
                     BusOp::Feed { since } => format!("feed since={since}"),
                     BusOp::Resolve { seq } => format!("resolve {seq}"),
                     BusOp::Topics => "topics".to_string(),
+                    BusOp::Relay {
+                        topic,
+                        kind,
+                        fields,
+                        origin,
+                        hop,
+                    } => format!(
+                        "relay {} {} origin={} hop={hop} fields={}",
+                        f(topic),
+                        kind.as_str(),
+                        f(origin),
+                        fields.len()
+                    ),
+                    BusOp::Resolutions { since_ms } => format!("resolutions since={since_ms}"),
                 },
             ),
             // A teammate command is the caller's text, and it carries a key:
@@ -540,6 +555,19 @@ pub enum BusOp {
     Feed { since: u64 },
     /// Mark a `decision_needed` event answered.
     Resolve { seq: u64 },
+    /// An event a bridge carried in from another session (W4): published like
+    /// `Pub`, plus where it was first published (`<session>/<pane label>`) and
+    /// how many bridges it crossed. An operator's verb only (`bus relay`).
+    Relay {
+        topic: String,
+        kind: crate::bus::Kind,
+        fields: Vec<(String, String)>,
+        origin: String,
+        hop: u8,
+    },
+    /// Decisions answered after `since_ms`: the cursor a bridge uses to carry an
+    /// answer back to a decision's origin. A read.
+    Resolutions { since_ms: u64 },
     /// List the active topics with their subscriber counts — discoverability, so
     /// a publisher can see which topics exist and who is actually listening before
     /// firing into the void.
@@ -1133,7 +1161,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         Some("bus") => {
             let op = match v.get("op").and_then(Value::as_str) {
-                Some("pub") => {
+                Some(op @ ("pub" | "relay")) => {
                     let topic = v
                         .get("topic")
                         .and_then(Value::as_str)
@@ -1155,12 +1183,33 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let create = v.get("create").and_then(Value::as_bool).unwrap_or(false);
-                    BusOp::Pub {
-                        topic,
-                        kind,
-                        fields,
-                        create,
+                    if op == "relay" {
+                        let origin = v
+                            .get("origin")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| "bus relay needs an origin".to_string())?
+                            .to_string();
+                        let hop = v
+                            .get("hop")
+                            .and_then(Value::as_i64)
+                            .ok_or_else(|| "bus relay needs a hop".to_string())?;
+                        let hop = u8::try_from(hop)
+                            .map_err(|_| "bus relay hop must be 1 to 255".to_string())?;
+                        BusOp::Relay {
+                            topic,
+                            kind,
+                            fields,
+                            origin,
+                            hop,
+                        }
+                    } else {
+                        let create = v.get("create").and_then(Value::as_bool).unwrap_or(false);
+                        BusOp::Pub {
+                            topic,
+                            kind,
+                            fields,
+                            create,
+                        }
                     }
                 }
                 Some("sub") | Some("unsub") => {
@@ -1192,9 +1241,15 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                     BusOp::Resolve { seq }
                 }
                 Some("topics") => BusOp::Topics,
+                Some("resolutions") => {
+                    let since_ms =
+                        v.get("since").and_then(Value::as_i64).unwrap_or(0).max(0) as u64;
+                    BusOp::Resolutions { since_ms }
+                }
                 other => {
                     return Err(format!(
-                        "bus op must be pub|sub|unsub|feed|resolve|topics (got {other:?})"
+                        "bus op must be pub|sub|unsub|feed|resolve|topics|relay|resolutions \
+                         (got {other:?})"
                     ))
                 }
             };

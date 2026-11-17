@@ -1058,7 +1058,12 @@ fn golden_board_list_bus_feed_and_topics_replies() {
     );
     let feed = json::parse(r#"[{"seq":1,"topic":"work","kind":"fyi","msg":"hi"}]"#).unwrap();
     assert_eq!(
-        Reply::BusFeed { feed, cursor: 1 }.to_json(),
+        Reply::BusFeed {
+            feed,
+            cursor: 1,
+            lost: None
+        }
+        .to_json(),
         r#"{"ok":true,"feed":[{"seq":1,"topic":"work","kind":"fyi","msg":"hi"}],"cursor":1}"#
     );
     assert_eq!(

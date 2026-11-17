@@ -69,6 +69,15 @@ pub enum Reply {
     BusFeed {
         feed: Value,
         cursor: u64,
+        /// Seqs the reader's cursor fell behind the ring and will never see,
+        /// `(first, last)`; written only when there was a loss, so the reply
+        /// shape is unchanged for a reader that kept up.
+        lost: Option<(u64, u64)>,
+    },
+    /// `bus resolutions`: decisions answered after the cursor (ms).
+    BusResolutions {
+        items: Value,
+        cursor: u64,
     },
     BusResolved {
         seq: u64,
@@ -371,9 +380,18 @@ impl Reply {
                     Value::Array(topics.iter().map(|t| s(t)).collect()),
                 ),
             ]),
-            Reply::BusFeed { feed, cursor } => {
-                obj(vec![ok, ("feed", feed.clone()), ("cursor", u(*cursor))])
+            Reply::BusFeed { feed, cursor, lost } => {
+                let mut pairs = vec![ok, ("feed", feed.clone()), ("cursor", u(*cursor))];
+                if let Some((from, to)) = lost {
+                    pairs.push(("lost", obj(vec![("from", u(*from)), ("to", u(*to))])));
+                }
+                obj(pairs)
             }
+            Reply::BusResolutions { items, cursor } => obj(vec![
+                ok,
+                ("resolutions", items.clone()),
+                ("cursor", u(*cursor)),
+            ]),
             Reply::BusResolved { seq, resolved } => obj(vec![
                 ok,
                 ("seq", u(*seq)),
@@ -764,7 +782,29 @@ pub fn reply_bus_subscribed(topics: Vec<String>) -> Reply {
 /// `--since`. `cursor` is the max seq returned, or the request's `since` when the
 /// pull was empty (so the cursor never goes backwards).
 pub fn reply_bus_feed(feed: Value, cursor: u64) -> Reply {
-    Reply::BusFeed { feed, cursor }
+    Reply::BusFeed {
+        feed,
+        cursor,
+        lost: None,
+    }
+}
+
+/// [`reply_bus_feed`] for a reader whose cursor fell behind the ring:
+/// `{"ok":true,"feed":[…],"cursor":<seq>,"lost":{"from":<seq>,"to":<seq>}}`, the
+/// seqs it can no longer be given. A bridge turns this into a `gap` line.
+pub fn reply_bus_feed_lost(feed: Value, cursor: u64, lost: (u64, u64)) -> Reply {
+    Reply::BusFeed {
+        feed,
+        cursor,
+        lost: Some(lost),
+    }
+}
+
+/// `{"ok":true,"resolutions":[{"seq","resolved_at","by"?,"origin"?},…],"cursor":<ms>}`
+/// — decisions answered after `--since <ms>`, oldest answer first; `cursor` is
+/// the latest `resolved_at` returned, or the request's `since` when none.
+pub fn reply_bus_resolutions(items: Value, cursor: u64) -> Reply {
+    Reply::BusResolutions { items, cursor }
 }
 
 /// `{"ok":true,"seq":<seq>,"resolved":<bool>}` — a bus `resolve`.

@@ -303,7 +303,10 @@ pub(crate) fn handle_overlay_key(
                     // Resolve the selected decision (after you've answered it
                     // in the agent's pane); clear it from the awaiting list.
                     if let Some(seq) = sel_seq {
-                        bus.resolve(seq);
+                        // Answered by the person at the terminal, now: timed, so a
+                        // bridge carries the answer back to a relayed decision's
+                        // origin (`bus resolutions`).
+                        bus.resolve_by(seq, Some("human"), Some(agsess::sessions::now_ms()));
                         *flash = Some((format!("resolved decision #{seq}"), Instant::now()));
                         views.decision_sel = views.decision_sel.min(dcount.saturating_sub(2));
                         outcome.repaint = true;

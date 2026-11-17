@@ -638,8 +638,19 @@ fn reads_are_what_an_anonymous_caller_gets_and_audit_needs_the_grant() {
         r#""cmd":"bus","op":"feed""#,
         r#""cmd":"bus","op":"topics""#,
     ] {
+        let rows = fx.log().len();
         let anonymous = fx.apply(&none, &format!("{{{body}}}"));
-        assert_eq!(fx.last().get("by"), None);
+        if body.contains(r#""op":"feed""#) {
+            // An empty pull of the feed is a poll (W4: a bridge follows the bus a
+            // few times a second), not an action: no row. An operator's is.
+            assert_eq!(
+                fx.log().len(),
+                rows,
+                "an empty anonymous feed leaves no row"
+            );
+        } else {
+            assert_eq!(fx.last().get("by"), None);
+        }
         let operator = fx.apply(&ops, &op(BRIDGE, body));
         assert_eq!(operator, anonymous, "{body}");
         let e = fx.last();

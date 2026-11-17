@@ -454,6 +454,8 @@ fn one_of_each() -> Vec<(&'static str, Cmd)> {
         r#"{"cmd":"bus","op":"feed"}"#,
         r#"{"cmd":"bus","op":"resolve","seq":1}"#,
         r#"{"cmd":"bus","op":"topics"}"#,
+        r#"{"cmd":"bus","op":"relay","topic":"t","origin":"build-a/dev_1","hop":1,"fields":{"msg":"m"}}"#,
+        r#"{"cmd":"bus","op":"resolutions","since":0}"#,
         r#"{"cmd":"hello","mod":"1"}"#,
         r#"{"cmd":"report","status":"idle"}"#,
         r#"{"cmd":"whoami"}"#,

@@ -174,7 +174,13 @@ pub(crate) fn apply_ctl_as(
     }
 
     let (action, detail) = req.cmd.audit_label();
-    let is_poll = matches!(req.cmd, Cmd::Answer(_) | Cmd::Inbox(_) | Cmd::Asked(_));
+    let is_poll = matches!(
+        req.cmd,
+        Cmd::Answer(_)
+            | Cmd::Inbox(_)
+            | Cmd::Asked(_)
+            | Cmd::Bus(ctl::BusOp::Feed { .. } | ctl::BusOp::Resolutions { .. })
+    );
     let effect = CtlEffect::of(&req.cmd);
     let reply = dispatch_ctl(req, caller, privileged, cx);
     // `wait` polls `answer` twice a second until one exists, and a mod polls
@@ -184,6 +190,12 @@ pub(crate) fn apply_ctl_as(
         ctl::Reply::Answer { seq: None, .. } => true,
         ctl::Reply::Inbox(items) => items.is_empty(),
         ctl::Reply::Asked { reply: None, .. } => true,
+        // A bridge follows the bus a few times a second: an empty pull is not
+        // an action. A pull that returned events, or reported a loss, is.
+        ctl::Reply::BusFeed {
+            feed, lost: None, ..
+        } => feed.as_array().is_some_and(|a| a.is_empty()),
+        ctl::Reply::BusResolutions { items, .. } => items.as_array().is_some_and(|a| a.is_empty()),
         _ => false,
     };
     if is_poll && found_nothing {
@@ -391,9 +403,9 @@ fn dispatch_operator(
             | ctl::BoardOp::Claim { .. }
             | ctl::BoardOp::Release { .. }),
         ) => board(op, None, Some(label), cx),
-        Cmd::Bus(op @ (ctl::BusOp::Pub { .. } | ctl::BusOp::Resolve { .. })) => {
-            bus(op, None, true, Some((label, wake)), cx)
-        }
+        Cmd::Bus(
+            op @ (ctl::BusOp::Pub { .. } | ctl::BusOp::Resolve { .. } | ctl::BusOp::Relay { .. }),
+        ) => bus(op, None, true, Some((label, wake)), cx),
         other => ctl::reply_err(&format!(
             "{:?} is not open to operators",
             atrium::operator::verb(&other)
@@ -1755,99 +1767,65 @@ fn bus_under(
             .admit_topic(&topic, create)
             .and_then(|()| bus.publish(&topic, kind, Some(&who), &fields, now))
         {
-            Ok(e) => {
-                // No-echo-accurate: how many *other* subscribers receive
-                // it (the publisher is excluded), so the client can warn on
-                // a publish that reached nobody.
-                let subs = bus.subscriber_count(&e.topic, Some(&who));
-                // An event is DELIVERED to the panes it addresses (`--to`)
-                // and to the topic's subscribers, not just recorded: the bus
-                // is pull for the record, and an idle target never sees a
-                // record. Best-effort, framed and sanitized, capped and
-                // coalesced per target; see `bus_wakes` for who qualifies.
-                // Over the cap the wake is skipped; the message itself is
-                // still on the bus.
-                let candidates = ctl_candidates(windows);
-                let parents = ctl_parents(windows);
-                let wakes = bus_wakes(
-                    &e,
-                    &who,
-                    caller,
-                    privileged,
-                    &candidates,
-                    &parents,
-                    |label| {
-                        bus.subscriptions(label)
-                            .is_some_and(|t| t.contains(&e.topic) || t.contains("*"))
-                    },
-                );
-                // Text is typed only where it may land: an agent's pane for
-                // everyone; for a pane's publish also a pane whose mod takes
-                // its own deliveries, or any pane in a `skip` session.
-                let from = match operator_wake {
-                    Some(_) => ctl::TextFrom::Operator,
-                    None => ctl::TextFrom::Pane,
-                };
-                // Panes that were due a wake and got none because a line may
-                // not be typed into them: named in the reply, and taken out
-                // of the count the publisher reads as "who this reached".
-                let mut not_woken: Vec<AgentId> = Vec::new();
-                for (tid, text) in wakes {
-                    if !wake_may_land(windows, mods, tid, from, policy) {
-                        not_woken.push(tid);
-                        continue;
-                    }
-                    if let Some(rule) = operator_wake {
-                        let Some(pane) = pane_by_agent(windows, tid) else {
-                            continue;
-                        };
-                        let subscribed = bus
-                            .subscriptions(&pane_label(tid, pane.role.as_deref()))
-                            .is_some_and(|t| t.contains(&e.topic) || t.contains("*"));
-                        if !(subscribed || rule.may_send) {
-                            continue;
-                        }
-                    }
-                    let by = SentBy {
-                        pane: caller,
-                        operator: operator.map(str::to_string),
-                    };
-                    queue_send(pending, tid, text, SendOrigin::BusWake, by);
-                }
-                let skipped_subs = not_woken
-                    .iter()
-                    .filter(|tid| {
-                        pane_by_agent(windows, **tid).is_some_and(|p| {
-                            bus.subscriptions(&pane_label(**tid, p.role.as_deref()))
-                                .is_some_and(|t| t.contains(&e.topic) || t.contains("*"))
-                        })
-                    })
-                    .count();
-                let note = (!not_woken.is_empty()).then(|| {
-                    not_woken
-                        .iter()
-                        .map(|tid| format!("not woken: pane {tid} is not an agent's pane"))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                        + match from {
-                            ctl::TextFrom::Operator => {
-                                " (the event is on the bus; an operator's line is typed only \
-                                 into an agent's pane, at any trust)"
-                            }
-                            ctl::TextFrom::Pane => {
-                                " (the event is on the bus; below --trust skip a line is typed \
-                                 only into an agent's pane)"
-                            }
-                        }
-                });
-                ctl::reply_bus_published_noted(
-                    atrium::bus::event_to_value(&e),
-                    subs.saturating_sub(skipped_subs),
-                    note,
-                )
-            }
+            Ok(e) => deliver_event(
+                &e,
+                &who,
+                caller,
+                privileged,
+                operator,
+                operator_wake,
+                policy,
+                windows,
+                mods,
+                bus,
+                pending,
+            ),
             Err(msg) => ctl::reply_err(&msg),
         },
+        // An event a bridge carried in from another session (W4). Only an
+        // operator relays: a pane cannot pass its own publish off as remote.
+        // The sender is `remote:<origin>`, so wakes name where it came from and
+        // the bus's `from`-keyed rate cap gives each remote pane its own budget.
+        // A relayed topic is admitted as a `--new` publish would be (the remote
+        // fleet may use a topic this one has not seen); a declared vocabulary
+        // still gates it.
+        ctl::BusOp::Relay {
+            topic,
+            kind,
+            fields,
+            origin,
+            hop,
+        } => {
+            if operator.is_none() {
+                return ctl::reply_err(
+                    "bus relay is an operator's verb: a pane's events are its own (use bus pub)",
+                );
+            }
+            let from = format!("remote:{origin}");
+            let relay = atrium::bus::Relay {
+                origin: &origin,
+                hop,
+            };
+            match bus
+                .admit_topic(&topic, true)
+                .and_then(|()| bus.publish_relayed(&topic, kind, Some(&from), &fields, relay, now))
+            {
+                Ok(e) => deliver_event(
+                    &e,
+                    &from,
+                    caller,
+                    privileged,
+                    operator,
+                    operator_wake,
+                    policy,
+                    windows,
+                    mods,
+                    bus,
+                    pending,
+                ),
+                Err(msg) => ctl::reply_err(&msg),
+            }
+        }
         ctl::BusOp::Sub { topics } => {
             // A declared (strict) fleet gates subscriptions too: you may
             // only listen on a declared topic. The soft-gate admits any
@@ -1882,11 +1860,163 @@ fn bus_under(
             // The new cursor is the max seq pulled, or `since` when empty,
             // so it never rewinds.
             let cursor = events.iter().map(|e| e.seq).max().unwrap_or(since);
-            ctl::reply_bus_feed(atrium::bus::events_to_value(&events), cursor)
+            let feed = atrium::bus::events_to_value(&events);
+            // The ring keeps the newest events only: a cursor behind its front
+            // has lost what fell off, and is told which seqs rather than
+            // silently skipping them (a bridge forwards this as a gap).
+            match bus.oldest_seq() {
+                Some(oldest) if since.saturating_add(1) < oldest => {
+                    ctl::reply_bus_feed_lost(feed, cursor, (since + 1, oldest - 1))
+                }
+                _ => ctl::reply_bus_feed(feed, cursor),
+            }
         }
-        ctl::BusOp::Resolve { seq } => ctl::reply_bus_resolved(seq, bus.resolve(seq)),
+        // Who answered, and when: a bridge reads both off the resolution cursor
+        // to carry the answer back to the decision's origin, and not to send an
+        // answer it relayed in itself back again.
+        ctl::BusOp::Resolve { seq } => {
+            ctl::reply_bus_resolved(seq, bus.resolve_by(seq, Some(&who), Some(now)))
+        }
         ctl::BusOp::Topics => ctl::reply_bus_topics(bus.topics_with_counts()),
+        ctl::BusOp::Resolutions { since_ms } => {
+            let answered = bus.resolutions_since(since_ms);
+            let cursor = answered
+                .iter()
+                .filter_map(|e| e.resolved_at)
+                .max()
+                .unwrap_or(since_ms);
+            let items = json::Value::Array(
+                answered
+                    .iter()
+                    .map(|e| {
+                        let mut pairs = vec![
+                            (
+                                "seq".to_string(),
+                                json::Value::Number(json::Number::Int(e.seq as i64)),
+                            ),
+                            (
+                                "resolved_at".to_string(),
+                                json::Value::Number(json::Number::Int(
+                                    e.resolved_at.unwrap_or(0) as i64
+                                )),
+                            ),
+                        ];
+                        if let Some(by) = &e.resolved_by {
+                            pairs.push(("by".to_string(), json::Value::String(by.clone())));
+                        }
+                        if let Some(o) = &e.origin {
+                            pairs.push(("origin".to_string(), json::Value::String(o.clone())));
+                        }
+                        json::Value::Object(pairs)
+                    })
+                    .collect(),
+            );
+            ctl::reply_bus_resolutions(items, cursor)
+        }
     }
+}
+
+/// Deliver a just-stored event: wake the panes it addresses and its
+/// subscribers where a line may land, and build the publisher's reply. One path
+/// for a pane's or an operator's `bus pub` and for an operator's `bus relay`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the borrows of one CtlSession, split so the bus can be read while pending is written"
+)]
+fn deliver_event(
+    e: &atrium::bus::Event,
+    who: &str,
+    caller: Option<AgentId>,
+    privileged: bool,
+    operator: Option<&str>,
+    operator_wake: Option<OperatorWake>,
+    policy: ctl::TrustMode,
+    windows: &[Window],
+    mods: &atrium::modstate::ModState,
+    bus: &atrium::bus::Bus,
+    pending: &mut Vec<PendingSend>,
+) -> ctl::Reply {
+    // No-echo-accurate: how many *other* subscribers receive
+    // it (the publisher is excluded), so the client can warn on
+    // a publish that reached nobody.
+    let subs = bus.subscriber_count(&e.topic, Some(who));
+    // An event is DELIVERED to the panes it addresses (`--to`)
+    // and to the topic's subscribers, not just recorded: the bus
+    // is pull for the record, and an idle target never sees a
+    // record. Best-effort, framed and sanitized, capped and
+    // coalesced per target; see `bus_wakes` for who qualifies.
+    // Over the cap the wake is skipped; the message itself is
+    // still on the bus.
+    let candidates = ctl_candidates(windows);
+    let parents = ctl_parents(windows);
+    let wakes = bus_wakes(e, who, caller, privileged, &candidates, &parents, |label| {
+        bus.subscriptions(label)
+            .is_some_and(|t| t.contains(&e.topic) || t.contains("*"))
+    });
+    // Text is typed only where it may land: an agent's pane for
+    // everyone; for a pane's publish also a pane whose mod takes
+    // its own deliveries, or any pane in a `skip` session.
+    let from = match operator_wake {
+        Some(_) => ctl::TextFrom::Operator,
+        None => ctl::TextFrom::Pane,
+    };
+    // Panes that were due a wake and got none because a line may
+    // not be typed into them: named in the reply, and taken out
+    // of the count the publisher reads as "who this reached".
+    let mut not_woken: Vec<AgentId> = Vec::new();
+    for (tid, text) in wakes {
+        if !wake_may_land(windows, mods, tid, from, policy) {
+            not_woken.push(tid);
+            continue;
+        }
+        if let Some(rule) = operator_wake {
+            let Some(pane) = pane_by_agent(windows, tid) else {
+                continue;
+            };
+            let subscribed = bus
+                .subscriptions(&pane_label(tid, pane.role.as_deref()))
+                .is_some_and(|t| t.contains(&e.topic) || t.contains("*"));
+            if !(subscribed || rule.may_send) {
+                continue;
+            }
+        }
+        let by = SentBy {
+            pane: caller,
+            operator: operator.map(str::to_string),
+        };
+        queue_send(pending, tid, text, SendOrigin::BusWake, by);
+    }
+    let skipped_subs = not_woken
+        .iter()
+        .filter(|tid| {
+            pane_by_agent(windows, **tid).is_some_and(|p| {
+                bus.subscriptions(&pane_label(**tid, p.role.as_deref()))
+                    .is_some_and(|t| t.contains(&e.topic) || t.contains("*"))
+            })
+        })
+        .count();
+    let note = (!not_woken.is_empty()).then(|| {
+        not_woken
+            .iter()
+            .map(|tid| format!("not woken: pane {tid} is not an agent's pane"))
+            .collect::<Vec<_>>()
+            .join("; ")
+            + match from {
+                ctl::TextFrom::Operator => {
+                    " (the event is on the bus; an operator's line is typed only \
+                         into an agent's pane, at any trust)"
+                }
+                ctl::TextFrom::Pane => {
+                    " (the event is on the bus; below --trust skip a line is typed \
+                         only into an agent's pane)"
+                }
+            }
+    });
+    ctl::reply_bus_published_noted(
+        atrium::bus::event_to_value(e),
+        subs.saturating_sub(skipped_subs),
+        note,
+    )
 }
 
 /// Subtree-scope guard: `None` if the caller may act on `target`, else a ready
@@ -1918,6 +2048,9 @@ mod ceiling_tests;
 
 #[cfg(test)]
 mod teammate_tests;
+
+#[cfg(test)]
+mod relay_tests;
 
 #[cfg(test)]
 mod effect_tests {

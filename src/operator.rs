@@ -76,6 +76,8 @@ pub const VERBS: &[&str] = &[
     "bus feed",
     "bus resolve",
     "bus topics",
+    "bus relay",
+    "bus resolutions",
     "hello",
     "report",
     "whoami",
@@ -149,6 +151,8 @@ pub fn verb(cmd: &Cmd) -> &'static str {
             BusOp::Feed { .. } => "bus feed",
             BusOp::Resolve { .. } => "bus resolve",
             BusOp::Topics => "bus topics",
+            BusOp::Relay { .. } => "bus relay",
+            BusOp::Resolutions { .. } => "bus resolutions",
         },
         other => other.audit_label().0,
     }
@@ -802,7 +806,24 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
                 }
                 topics.iter().try_for_each(|t| plain("topic", t, 128))
             }
-            BusOp::Feed { .. } | BusOp::Resolve { .. } | BusOp::Topics => Ok(()),
+            BusOp::Relay {
+                topic,
+                fields,
+                origin,
+                hop,
+                ..
+            } => {
+                plain("topic", topic, 128)?;
+                relay_origin(origin)?;
+                if !(1..=MAX_HOP).contains(hop) {
+                    return Err(format!("hop must be 1 to {MAX_HOP}"));
+                }
+                pairs(fields)
+            }
+            BusOp::Feed { .. }
+            | BusOp::Resolve { .. }
+            | BusOp::Topics
+            | BusOp::Resolutions { .. } => Ok(()),
         },
         // A pane's own verb, refused for an operator whatever it holds; what
         // is vetted is what its audit label would copy into the log.
@@ -837,6 +858,40 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
 /// reorder or hide what a line shows? One definition, the mod reports' own.
 fn has_unsafe(s: &str) -> bool {
     crate::modstate::text_safe(s) != s
+}
+
+/// The most bridges a relayed event may have crossed. A bridge drops an event
+/// at its own `--max-hops` (default 2); this is the ceiling for any setting, so
+/// a misconfigured ring of bridges cannot keep an event alive.
+pub const MAX_HOP: u8 = 8;
+
+/// A session name as a bridge gives it (`--session`): `[a-z0-9-]{1,48}`, not
+/// starting or ending with `-`. atrium has no session name of its own; the
+/// bridge names the session it serves (in a cluster, the pod).
+pub fn valid_session_name(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
+/// A relayed event's origin, `<session>/<pane label>`: a [`valid_session_name`],
+/// one `/`, and a pane label that is [`plain`] text of at most 64 characters
+/// with no further `/` (a label is a role, or `pane N`).
+pub fn relay_origin(origin: &str) -> Result<(), String> {
+    let Some((session, label)) = origin.split_once('/') else {
+        return Err("origin must be <session>/<pane label>".to_string());
+    };
+    if !valid_session_name(session) {
+        return Err(
+            "origin's session must be 1 to 48 of a-z 0-9 - and not start or end with -".to_string(),
+        );
+    }
+    if label.contains('/') {
+        return Err("origin's pane label may not contain /".to_string());
+    }
+    plain("origin's pane label", label, 64)
 }
 
 /// A single-line value: non-empty, bounded, nothing [`has_unsafe`].
