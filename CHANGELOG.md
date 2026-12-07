@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.1] - 2026-12-07
+
+The trust-ceiling change decided for 0.49.0 missed that publish (0.49.0 on
+crates.io was built from the commit before it); it ships here.
+
+### Security
+- **A nested launch through a decoy is capped, not freed.** An agent could
+  launch atrium through a non-dumpable intermediate named `atrium…` (or one it
+  wrote a session registry for): its executable cannot be read, so the ancestry
+  walk stopped there as "unknown", and an unknown ancestry applies no ceiling.
+  Such a hop is now a *suspected* atrium: the launch is capped to `plan` ("running
+  possibly inside another atrium (pid N) that could not be identified") without
+  reading any registry policy, which a pane could forge. Verified live on Linux:
+  the same decoy launch printed "no ceiling was applied" on the previous build.
+  A walk with no evidence either way (no process table, a hop that vanished)
+  still reports and applies no ceiling, so a bare-terminal launch is never
+  capped by a failed probe. The warden's verdicts and the orphan sweep are
+  unchanged.
+- **A deep process chain no longer escapes the ceiling.** The ancestry walk
+  gave up after 64 hops as "unknown" (no ceiling), so launching atrium under 65
+  nested shells escaped the cap. The walk now follows the whole chain to init
+  and stops only on a cycle; a deep chain reaches the real atrium above it and
+  takes that session's ceiling.
+- **A crashed atrium's leftover registry does not cap a later launch** (Linux):
+  a registry counts as evidence only if it was written after the process now
+  holding that pid started, so a reused pid (an unreadable `systemd --user`,
+  say) is not mistaken for an atrium.
+
+
 ## [0.49.0] - 2026-12-06
 
 ### Security
@@ -35,28 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as your uid and can replace `<ctl socket>.attach` with its own socket to
   capture the ticket, your keystrokes and the screen. An authenticated channel
   is future work.
-- **A nested launch through a decoy is capped, not freed.** An agent could
-  launch atrium through a non-dumpable intermediate named `atrium…` (or one it
-  wrote a session registry for): its executable cannot be read, so the ancestry
-  walk stopped there as "unknown", and an unknown ancestry applies no ceiling.
-  Such a hop is now a *suspected* atrium: the launch is capped to `plan` ("running
-  possibly inside another atrium (pid N) that could not be identified") without
-  reading any registry policy, which a pane could forge. Verified live on Linux:
-  the same decoy launch printed "no ceiling was applied" on the previous build.
-  A walk with no evidence either way (no process table, a hop that vanished)
-  still reports and applies no ceiling, so a bare-terminal launch is never
-  capped by a failed probe. The warden's verdicts and the orphan sweep are
-  unchanged.
-- **A deep process chain no longer escapes the ceiling.** The ancestry walk
-  gave up after 64 hops as "unknown" (no ceiling), so launching atrium under 65
-  nested shells escaped the cap. The walk now follows the whole chain to init
-  and stops only on a cycle; a deep chain reaches the real atrium above it and
-  takes that session's ceiling.
-- **A crashed atrium's leftover registry does not cap a later launch** (Linux):
-  a registry counts as evidence only if it was written after the process now
-  holding that pid started, so a reused pid (an unreadable `systemd --user`,
-  say) is not mistaken for an atrium.
-
 ### Fixed
 - **Ubuntu 26.04: every launch said it "could not determine whether this
   session is nested"**, and the warden posted a spurious decision for every
