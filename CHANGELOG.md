@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-06
+
+### Security
+- **`atrium bridge` treats every inbound line as hostile** (found by an
+  adversarial review before release, fixed here):
+  - stdin is read at most 64 KiB per line; a longer line is dropped without
+    being held, and a line that is not UTF-8 is dropped and reported;
+  - a remote `resolve` for this session is taken only for a decision this
+    bridge sent out, on a topic it still sends, and only answers to those go
+    out, so a peer cannot close a local decision it never saw;
+  - relays are capped per remote session (60 per 10 s across all its pane
+    labels) as well as per pane, and the bus's rate books are bounded (1024
+    senders), so rotating pane labels neither evades the cap nor grows memory;
+  - the bridge knows its own answers by the seqs the session confirms, so a
+    single-token file no longer echoes them back; stdout is written outside the
+    state lock; two answers in the same millisecond are no longer lost (`bus
+    resolutions --since` now includes the cursor's millisecond).
+  - What atrium does not do: confirm which peer is on the other end, or
+    deduplicate after a remote session restarts its bus. atrium trusts the
+    `origin` the adapter hands it; pinning a link to a peer is the adapter's.
+- **`atrium attach` cannot be held open or used to hang a session:** teardown
+  no longer hangs when a pane removes or takes the socket path; the hello and
+  each screen write have whole deadlines, so a client that sends or reads a
+  byte at a time is cut off.
+- **`atrium attach` trusts the same user, as the ctl socket does.** A pane runs
+  as your uid and can replace `<ctl socket>.attach` with its own socket to
+  capture the ticket, your keystrokes and the screen. An authenticated channel
+  is future work.
+- **The warden's "could be the atrium" hop is not a security boundary.** An
+  agent can still force the ancestry walk to "unknown", and an unknown
+  ancestry applies no ceiling (as since 0.36); the 0.49.0 change removes the
+  easier bypass (a plain non-dumpable intermediate) rather than adding one.
+
 ### Fixed
 - **Ubuntu 26.04: every launch said it "could not determine whether this
   session is nested"**, and the warden posted a spurious decision for every
