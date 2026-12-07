@@ -26,7 +26,12 @@
 //! - An event that came in through a bridge is never sent out again (its origin
 //!   is set), so two sessions cannot loop; `--max-hops` bounds longer paths.
 //! - A resolve for `origin == --session` answers one of this session's own
-//!   decisions; any other origin answers this session's copy of a remote one.
+//!   decisions, and is taken only for a decision this bridge sent out on a
+//!   topic it sends; any other origin answers this session's copy of a remote
+//!   one.
+//! - Everything read on stdin is another session's, and untrusted: a line is
+//!   read into at most [`MAX_LINE`] bytes, and an answer this bridge gave is
+//!   never sent back (it knows them by seq, from the session's own reply).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, Write};
@@ -44,6 +49,11 @@ pub const MAX_LINE: usize = 64 * 1024;
 const SEEN_CAP: usize = 4096;
 /// How many relayed-in events are remembered for carrying a resolution back.
 const RELAYED_CAP: usize = 4096;
+/// How many decisions this bridge sent out are remembered, to take an answer
+/// to one of them (and to send this session's answers to them).
+const SENT_CAP: usize = 4096;
+/// How many of this bridge's own answers are remembered, not to echo them.
+const OWN_RESOLVED_CAP: usize = 4096;
 
 /// What the bridge was told on its command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +62,9 @@ pub struct Config {
     pub session: String,
     /// Topics to send out; `None` is every topic (`*`).
     pub topics: Option<BTreeSet<String>>,
-    /// The operator name whose token this bridge holds: its own answers
-    /// (`by: operator:<name>`) are not sent back out.
+    /// The entry to take from a token file of several (`--operator`). Not how
+    /// the bridge knows its own answers: the session may know the token by
+    /// another name, so those are known by seq ([`State::note_resolve_reply`]).
     pub operator: String,
     /// Inbound events that have already crossed this many bridges are dropped.
     pub max_hops: u8,
@@ -66,10 +77,6 @@ pub struct Config {
 }
 
 impl Config {
-    fn label(&self) -> String {
-        format!("operator:{}", self.operator)
-    }
-
     fn sends(&self, topic: &str) -> bool {
         self.topics.as_ref().map_or(true, |t| t.contains(topic))
     }
@@ -81,8 +88,18 @@ impl Config {
 pub struct State {
     /// Highest local seq already looked at in `bus feed`.
     pub feed_cursor: u64,
-    /// Latest `resolved_at` (ms) already looked at in `bus resolutions`.
+    /// Latest `resolved_at` (ms) already looked at in `bus resolutions`. The
+    /// read is inclusive of this millisecond; `resolved_seen` holds the seqs
+    /// already handled in it.
     pub resolved_cursor: u64,
+    /// Seqs resolved at exactly `resolved_cursor` that were already handled.
+    resolved_seen: BTreeSet<u64>,
+    /// local seq -> topic of each decision this bridge sent out: the only local
+    /// seqs a remote `resolve` may answer, and whose answers go out.
+    sent: BTreeMap<u64, String>,
+    /// Local seqs this bridge resolved itself (the session said so in its
+    /// reply): their resolutions are not sent back out.
+    own_resolved: BTreeSet<u64>,
     /// local seq -> (origin session, origin seq) for events relayed in.
     relayed: BTreeMap<u64, (String, u64)>,
     /// (origin session, origin seq) -> local seq: the reverse of `relayed`.
@@ -111,6 +128,34 @@ impl State {
         }
     }
 
+    /// Remember that this bridge sent out decision `seq` on `topic`.
+    pub fn note_sent(&mut self, seq: u64, topic: &str) {
+        self.sent.insert(seq, topic.to_string());
+        while self.sent.len() > SENT_CAP {
+            self.sent.pop_first();
+        }
+    }
+
+    /// Record the session's reply to this bridge's `bus resolve` of `local`:
+    /// if it says the bridge resolved it, that answer is the bridge's own and
+    /// is not sent back out. `true` when recorded.
+    ///
+    /// This is the session's word for who answered, so it holds whatever name
+    /// the session gives the token (a `by` compared with `--operator` did not:
+    /// a single-token file has no name). The caller holds the state lock across
+    /// the request, so the outbound side never sees the answer unrecorded.
+    pub fn note_resolve_reply(&mut self, local: u64, reply: &Value) -> bool {
+        let ours = reply.get("ok").and_then(Value::as_bool) == Some(true)
+            && reply.get("resolved").and_then(Value::as_bool) == Some(true);
+        if ours {
+            self.own_resolved.insert(local);
+            while self.own_resolved.len() > OWN_RESOLVED_CAP {
+                self.own_resolved.pop_first();
+            }
+        }
+        ours
+    }
+
     fn already_seen(&self, session: &str, seq: u64) -> bool {
         self.by_origin.contains_key(&(session.to_string(), seq))
             || self.seen.iter().any(|(s, q)| s == session && *q == seq)
@@ -125,10 +170,19 @@ impl State {
                 Value::Array(vec![int(*local), Value::String(s.clone()), int(*q)])
             })
             .collect();
+        let sent = self
+            .sent
+            .iter()
+            .map(|(seq, topic)| Value::Array(vec![int(*seq), Value::String(topic.clone())]))
+            .collect();
+        let seqs = |set: &BTreeSet<u64>| Value::Array(set.iter().map(|q| int(*q)).collect());
         obj(vec![
             ("feed_cursor", int(self.feed_cursor)),
             ("resolved_cursor", int(self.resolved_cursor)),
+            ("resolved_seen", seqs(&self.resolved_seen)),
             ("relayed", Value::Array(relayed)),
+            ("sent", Value::Array(sent)),
+            ("own_resolved", seqs(&self.own_resolved)),
         ])
     }
 
@@ -155,6 +209,37 @@ impl State {
                 st.remember(session, seq.max(0) as u64, local.max(0) as u64);
             }
         }
+        let rows = |key: &str| {
+            v.get(key)
+                .and_then(Value::as_array)
+                .map(<[Value]>::to_vec)
+                .unwrap_or_default()
+        };
+        for row in rows("sent") {
+            let Some(r) = row.as_array() else { continue };
+            if let (Some(seq), Some(topic)) = (
+                r.first().and_then(Value::as_i64),
+                r.get(1).and_then(Value::as_str),
+            ) {
+                st.note_sent(seq.max(0) as u64, topic);
+            }
+        }
+        for q in rows("own_resolved").iter().filter_map(Value::as_i64) {
+            st.note_resolve_reply(
+                q.max(0) as u64,
+                &obj(vec![
+                    ("ok", Value::Bool(true)),
+                    ("resolved", Value::Bool(true)),
+                ]),
+            );
+        }
+        // At most one millisecond's resolutions; the ring bounds them anyway.
+        st.resolved_seen = rows("resolved_seen")
+            .iter()
+            .filter_map(Value::as_i64)
+            .map(|q| q.max(0) as u64)
+            .take(SENT_CAP)
+            .collect();
         st
     }
 }
@@ -247,6 +332,10 @@ pub fn outbound_feed(cfg: &Config, st: &mut State, reply: &Value) -> Vec<Value> 
         if !cfg.sends(topic) {
             continue;
         }
+        let kind = text(e, "kind").unwrap_or("fyi");
+        if kind == "decision_needed" {
+            st.note_sent(seq, topic);
+        }
         let origin = format!("{}/{}", cfg.session, origin_label(text(e, "from")));
         out.push(obj(vec![
             ("v", Value::Number(Number::Int(WIRE_VERSION))),
@@ -255,10 +344,7 @@ pub fn outbound_feed(cfg: &Config, st: &mut State, reply: &Value) -> Vec<Value> 
             ("hop", int(0)),
             ("seq", int(seq)),
             ("topic", Value::String(topic.to_string())),
-            (
-                "kind",
-                Value::String(text(e, "kind").unwrap_or("fyi").to_string()),
-            ),
+            ("kind", Value::String(kind.to_string())),
             ("ts", int(uint(e, "ts").unwrap_or(0))),
             (
                 "fields",
@@ -275,12 +361,14 @@ pub fn outbound_feed(cfg: &Config, st: &mut State, reply: &Value) -> Vec<Value> 
 }
 
 /// The lines for one `bus resolutions` reply, advancing the resolution cursor.
-/// An answer this bridge relayed in itself is not sent back. An answer to one of
-/// this session's own decisions goes out under this session; an answer to this
-/// session's copy of a remote decision goes back to that decision's origin.
+/// The read is inclusive of the cursor's millisecond (a second answer can land
+/// in it after a read), so a seq already handled there is skipped. An answer
+/// this bridge gave itself is not sent back. An answer to one of this session's
+/// own decisions goes out under this session, only for a decision this bridge
+/// sent; an answer to this session's copy of a remote decision goes back to
+/// that decision's origin.
 pub fn outbound_resolutions(cfg: &Config, st: &mut State, reply: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    let mine = cfg.label();
     for r in reply
         .get("resolutions")
         .and_then(Value::as_array)
@@ -290,8 +378,20 @@ pub fn outbound_resolutions(cfg: &Config, st: &mut State, reply: &Value) -> Vec<
         let (Some(seq), Some(at)) = (uint(r, "seq"), uint(r, "resolved_at")) else {
             continue;
         };
-        st.resolved_cursor = st.resolved_cursor.max(at);
-        if text(r, "by") == Some(mine.as_str()) {
+        match at.cmp(&st.resolved_cursor) {
+            std::cmp::Ordering::Less => continue,
+            std::cmp::Ordering::Equal => {
+                if !st.resolved_seen.insert(seq) {
+                    continue;
+                }
+            }
+            std::cmp::Ordering::Greater => {
+                st.resolved_cursor = at;
+                st.resolved_seen.clear();
+                st.resolved_seen.insert(seq);
+            }
+        }
+        if st.own_resolved.contains(&seq) {
             continue;
         }
         let (origin, origin_seq) = if r.get("origin").is_some() {
@@ -301,8 +401,12 @@ pub fn outbound_resolutions(cfg: &Config, st: &mut State, reply: &Value) -> Vec<
                 // answer cannot be routed, and is not guessed.
                 None => continue,
             }
-        } else {
+        } else if st.sent.contains_key(&seq) {
             (cfg.session.clone(), seq)
+        } else {
+            // Not a decision this bridge sent (another topic, or before it
+            // started): the other side never saw it.
+            continue;
         };
         out.push(obj(vec![
             ("v", Value::Number(Number::Int(WIRE_VERSION))),
@@ -310,9 +414,6 @@ pub fn outbound_resolutions(cfg: &Config, st: &mut State, reply: &Value) -> Vec<
             ("origin", Value::String(origin)),
             ("seq", int(origin_seq)),
         ]));
-    }
-    if let Some(cursor) = uint(reply, "cursor") {
-        st.resolved_cursor = st.resolved_cursor.max(cursor);
     }
     out
 }
@@ -329,8 +430,9 @@ pub enum Inbound {
         session: String,
         seq: u64,
     },
-    /// Resolve this local seq (`bus resolve`).
-    Resolve { request: Value },
+    /// Resolve this local seq (`bus resolve`); on success the caller records
+    /// it as the bridge's own answer ([`State::note_resolve_reply`]).
+    Resolve { request: Value, local: u64 },
     /// Nothing to do, and why (said once on stderr by the caller).
     Drop(String),
 }
@@ -415,7 +517,16 @@ fn inbound_resolve(cfg: &Config, st: &State, token: &str, v: &Value) -> Inbound 
         return Inbound::Drop("a resolve needs origin and seq".to_string());
     };
     let local = if origin == cfg.session {
-        seq
+        // Only a decision this bridge sent out, on a topic it still sends:
+        // the other side cannot answer what it was never shown.
+        match st.sent.get(&seq) {
+            Some(topic) if cfg.sends(topic) => seq,
+            _ => {
+                return Inbound::Drop(format!(
+                    "resolve for {origin}#{seq}: not a decision this bridge sent out"
+                ))
+            }
+        }
     } else {
         match st.by_origin.get(&(origin.to_string(), seq)) {
             Some(local) => *local,
@@ -432,7 +543,71 @@ fn inbound_resolve(cfg: &Config, st: &State, token: &str, v: &Value) -> Inbound 
         ("op", Value::String("resolve".to_string())),
         ("seq", int(local)),
     ]);
-    Inbound::Resolve { request }
+    Inbound::Resolve { request, local }
+}
+
+// ---- reading stdin -------------------------------------------------------------
+
+/// One line of stdin, as [`read_line_bounded`] read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// The line, without its `\n` or `\r\n`.
+    Text(String),
+    /// A line of this many bytes, over the cap: skipped to its newline.
+    TooLong(usize),
+    /// A line that is not UTF-8.
+    NotUtf8,
+    /// End of input.
+    Eof,
+}
+
+/// Read one line into `buf`, holding at most `max` bytes of it: the rest of a
+/// longer line is consumed up to its newline and the line reported as
+/// [`Line::TooLong`], so a peer cannot make the bridge hold an unbounded line.
+pub fn read_line_bounded<R: BufRead>(
+    r: &mut R,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Line> {
+    buf.clear();
+    let mut total = 0usize;
+    let mut any = false;
+    loop {
+        let avail = match r.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if avail.is_empty() {
+            if !any {
+                return Ok(Line::Eof);
+            }
+            break;
+        }
+        any = true;
+        let newline = avail.iter().position(|&b| b == b'\n');
+        let chunk = &avail[..newline.unwrap_or(avail.len())];
+        let room = max.saturating_sub(buf.len());
+        buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        total = total.saturating_add(chunk.len());
+        let used = chunk.len() + usize::from(newline.is_some());
+        r.consume(used);
+        if newline.is_some() {
+            break;
+        }
+    }
+    // A `\r` before the newline is the line ending's, not the line's.
+    if total <= max && buf.last() == Some(&b'\r') {
+        buf.pop();
+        total -= 1;
+    }
+    if total > max {
+        return Ok(Line::TooLong(total));
+    }
+    match std::str::from_utf8(buf) {
+        Ok(t) => Ok(Line::Text(t.to_string())),
+        Err(_) => Ok(Line::NotUtf8),
+    }
 }
 
 // ---- the process ---------------------------------------------------------------
@@ -479,8 +654,8 @@ fn emit(out: &Mutex<std::io::Stdout>, lines: &[Value]) -> std::io::Result<()> {
 
 const USAGE: &str = "\
 usage: atrium bridge --session <id> --operator-token-file <file> [--operator <name>]
-                     (--operator: the entry's name in a file of several, and the
-                      name this session's token file gives the bridge; default bridge)
+                     (--operator: the entry's name in a file of several;
+                      default: the file's only token, else the entry `bridge`)
                      [--topics <a,b,…|*>] [--max-hops <n>] [--poll-ms <ms>] [--state <file>]
                      [--start now|beginning]
 
@@ -671,13 +846,16 @@ fn run(cfg: Config, token: String, address: String) -> std::process::ExitCode {
         }
     };
     let out = Arc::new(Mutex::new(std::io::stdout()));
-    {
-        let st = state
+    // Lines are built under the state lock and written after it is released:
+    // a slow reader of stdout must not stall the inbound side.
+    let hello_line = hello(
+        &cfg,
+        &state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if emit(&out, &[hello(&cfg, &st)]).is_err() {
-            return ExitCode::FAILURE;
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    if emit(&out, &[hello_line]).is_err() {
+        return ExitCode::FAILURE;
     }
     // Outbound: follow the bus and the answers on a fixed beat. Exits the
     // process when the session has gone (a supervisor restarts the bridge).
@@ -711,17 +889,31 @@ fn run(cfg: Config, token: String, address: String) -> std::process::ExitCode {
                 match (feed, res) {
                     (Ok(feed), Ok(res)) => {
                         failures = 0;
-                        let mut st = state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let (before_f, before_r) = (st.feed_cursor, st.resolved_cursor);
-                        let mut lines = outbound_feed(&cfg, &mut st, &feed);
-                        lines.extend(outbound_resolutions(&cfg, &mut st, &res));
+                        let (lines, changed) = {
+                            let mut st = state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mark = |st: &State| {
+                                (st.feed_cursor, st.resolved_cursor, st.resolved_seen.len())
+                            };
+                            let before = mark(&st);
+                            let mut lines = outbound_feed(&cfg, &mut st, &feed);
+                            lines.extend(outbound_resolutions(&cfg, &mut st, &res));
+                            // A sent decision is always a line, so this covers
+                            // every change the two calls make.
+                            let changed = !lines.is_empty() || mark(&st) != before;
+                            (lines, changed)
+                        };
+                        // Written outside the lock; saved after, so a crash
+                        // between the two re-sends rather than loses.
                         if emit(&out, &lines).is_err() {
                             // stdout closed: the adapter is gone.
                             std::process::exit(0);
                         }
-                        if (st.feed_cursor, st.resolved_cursor) != (before_f, before_r) {
+                        if changed {
+                            let st = state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             save(cfg.state.as_deref(), &st);
                         }
                     }
@@ -740,10 +932,23 @@ fn run(cfg: Config, token: String, address: String) -> std::process::ExitCode {
             }
         });
     }
-    // Inbound: one line at a time, in order.
+    // Inbound: one line at a time, in order, each held to MAX_LINE bytes.
     let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    let mut stdin = stdin.lock();
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        let line = match read_line_bounded(&mut stdin, &mut buf, MAX_LINE) {
+            Ok(Line::Text(t)) => t,
+            Ok(Line::TooLong(n)) => {
+                eprintln!("atrium bridge: dropped: a line of {n} bytes (the cap is {MAX_LINE})");
+                continue;
+            }
+            Ok(Line::NotUtf8) => {
+                eprintln!("atrium bridge: dropped: a line that is not UTF-8");
+                continue;
+            }
+            Ok(Line::Eof) | Err(_) => break,
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -774,14 +979,25 @@ fn run(cfg: Config, token: String, address: String) -> std::process::ExitCode {
                 ),
                 Err(e) => eprintln!("atrium bridge: relay failed: {e}"),
             },
-            Inbound::Resolve { request } => match ask(&address, &request) {
-                Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) => {}
-                Ok(reply) => eprintln!(
-                    "atrium bridge: resolve refused: {}",
-                    text(&reply, "err").unwrap_or("?")
-                ),
-                Err(e) => eprintln!("atrium bridge: resolve failed: {e}"),
-            },
+            Inbound::Resolve { request, local } => {
+                // The lock is held across the request: the outbound side must
+                // not see this answer before it is recorded as the bridge's.
+                let mut st = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match ask(&address, &request) {
+                    Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) => {
+                        if st.note_resolve_reply(local, &reply) {
+                            save(cfg.state.as_deref(), &st);
+                        }
+                    }
+                    Ok(reply) => eprintln!(
+                        "atrium bridge: resolve refused: {}",
+                        text(&reply, "err").unwrap_or("?")
+                    ),
+                    Err(e) => eprintln!("atrium bridge: resolve failed: {e}"),
+                }
+            }
             Inbound::Drop(why) => eprintln!("atrium bridge: dropped: {why}"),
         }
     }
