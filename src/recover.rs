@@ -451,7 +451,7 @@ pub(crate) fn nested_in_atrium() -> bool {
     std::env::var_os(atrium::ctl::ENV_PANE).is_some()
         || matches!(
             atrium::warden::atrium_ancestor(),
-            atrium::warden::Ancestry::Atrium(_)
+            atrium::warden::Ancestry::Atrium(_) | atrium::warden::Ancestry::Suspected(_)
         )
 }
 

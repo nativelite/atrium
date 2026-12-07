@@ -232,42 +232,35 @@ fn cap_trust_to_ancestor(mut trust: atrium::ctl::TrustMode) -> atrium::ctl::Trus
     // skip confirmation just below on its own behalf. It cannot unset its own
     // parent. A double-fork still erases the trail - that case belongs to the
     // warden, which watches for sessions the cap could not account for.
-    match atrium::warden::atrium_ancestor() {
-        atrium::warden::Ancestry::Atrium(parent) => {
-            let inherited = atrium::reap::read_policy(&atrium::reap::registry_path(parent))
-                .and_then(|p| atrium::ctl::TrustMode::from_policy_keyword(&p));
-            // An UNREADABLE policy is not an absent ceiling. We know from the
-            // kernel that we are nested; if the parent's registry has been deleted
-            // or corrupted we still must not exceed a ceiling we cannot see. This
-            // used to fall through with no cap at all, so `rm
-            // /tmp/atrium-session-<parent>.pids` - one command, no double-fork, from
-            // a pane running as the same uid - turned the ceiling off. Plan is the
-            // safest posture that still leaves the session usable, and the warden
-            // reports the deletion separately.
-            let (ceiling, why) = match inherited {
-                Some(c) => (c, "whose session policy is"),
-                None => (
-                    atrium::ctl::TrustMode::Plan,
-                    "whose session policy could not be read, so the safe floor is",
-                ),
-            };
-            if trust.rank() > ceiling.rank() {
-                eprintln!(
-                    "atrium: capped to {} - running inside another atrium (pid {}) {} {}. \
-                     A pane cannot raise its own posture; set it at the outer launch.",
-                    ceiling.policy_label(),
-                    parent,
-                    why,
-                    ceiling.policy_label()
-                );
-                let _ = CAP_NOTICE.set(format!(
-                    "a pane launched its own atrium (pid {}) and was capped to {}",
-                    parent,
-                    ceiling.policy_label()
-                ));
-                trust = ceiling;
-            }
+    let ancestry = atrium::warden::atrium_ancestor();
+    if let Some(cap) = nested_cap(ancestry, |parent| {
+        atrium::reap::read_policy(&atrium::reap::registry_path(parent))
+            .and_then(|p| atrium::ctl::TrustMode::from_policy_keyword(&p))
+    }) {
+        if trust.rank() > cap.ceiling.rank() {
+            eprintln!(
+                "atrium: capped to {} - running {} another atrium (pid {}) {} {}. \
+                 A pane cannot raise its own posture; set it at the outer launch.",
+                cap.ceiling.policy_label(),
+                if cap.sure {
+                    "inside"
+                } else {
+                    "possibly inside"
+                },
+                cap.parent,
+                cap.why,
+                cap.ceiling.policy_label()
+            );
+            let _ = CAP_NOTICE.set(format!(
+                "a pane launched its own atrium (pid {}) and was capped to {}",
+                cap.parent,
+                cap.ceiling.policy_label()
+            ));
+            trust = cap.ceiling;
         }
+        return trust;
+    }
+    match ancestry {
         // The walk did not complete: no process table, or a hop whose executable
         // could not be identified. We cannot invent a ceiling - there may be no
         // parent at all, and capping every launch on an unreadable table would
@@ -287,10 +280,116 @@ fn cap_trust_to_ancestor(mut trust: atrium::ctl::TrustMode) -> atrium::ctl::Trus
             );
         }
         // A top-level session, or a platform with no implementation (Windows -
-        // see `warden::atrium_ancestor`, where that gap is written down).
-        atrium::warden::Ancestry::NoneFound | atrium::warden::Ancestry::Unsupported => {}
+        // see `warden::atrium_ancestor`, where that gap is written down). The two
+        // nested answers were settled by `nested_cap` above.
+        atrium::warden::Ancestry::NoneFound
+        | atrium::warden::Ancestry::Unsupported
+        | atrium::warden::Ancestry::Atrium(_)
+        | atrium::warden::Ancestry::Suspected(_) => {}
     }
     trust
+}
+
+/// The ceiling a nested launch must accept.
+#[derive(Debug, PartialEq, Eq)]
+struct NestedCap {
+    parent: u32,
+    ceiling: atrium::ctl::TrustMode,
+    /// The clause after "(pid N)" saying where the ceiling came from.
+    why: &'static str,
+    /// The parent was identified as this atrium binary, not merely suspected.
+    sure: bool,
+}
+
+/// What an ancestry means for the ceiling, or `None` when it does not cap (a
+/// top-level session, no implementation, or a walk that could not tell, which
+/// the caller reports instead). `policy_of` reads a parent's session policy.
+fn nested_cap(
+    ancestry: atrium::warden::Ancestry,
+    policy_of: impl Fn(u32) -> Option<atrium::ctl::TrustMode>,
+) -> Option<NestedCap> {
+    use atrium::ctl::TrustMode;
+    match ancestry {
+        // An UNREADABLE policy is not an absent ceiling. We know from the kernel
+        // that we are nested; if the parent's registry has been deleted or
+        // corrupted we still must not exceed a ceiling we cannot see. This used to
+        // fall through with no cap at all, so `rm /tmp/atrium-session-<parent>.pids`
+        // - one command, no double-fork, from a pane running as the same uid -
+        // turned the ceiling off. Plan is the safest posture that still leaves the
+        // session usable, and the warden reports the deletion separately.
+        atrium::warden::Ancestry::Atrium(parent) => Some(match policy_of(parent) {
+            Some(ceiling) => NestedCap {
+                parent,
+                ceiling,
+                why: "whose session policy is",
+                sure: true,
+            },
+            None => NestedCap {
+                parent,
+                ceiling: TrustMode::Plan,
+                why: "whose session policy could not be read, so the safe floor is",
+                sure: true,
+            },
+        }),
+        // An unreadable ancestor that may be an atrium (its name, or a registry
+        // for its pid). Its policy is NOT read: the registry is writable by any
+        // pane, and a forged `policy=skip` for a decoy would undo the cap. An agent
+        // that set this up to end the walk early gets the floor; until 0.49.0 the
+        // same hop ended the walk as Unknown and applied no ceiling at all.
+        atrium::warden::Ancestry::Suspected(parent) => Some(NestedCap {
+            parent,
+            ceiling: TrustMode::Plan,
+            why: "that could not be identified, so the safe floor is",
+            sure: false,
+        }),
+        atrium::warden::Ancestry::NoneFound
+        | atrium::warden::Ancestry::Unknown
+        | atrium::warden::Ancestry::Unsupported => None,
+    }
+}
+
+#[cfg(test)]
+mod nested_cap_tests {
+    use super::nested_cap;
+    use atrium::ctl::TrustMode;
+    use atrium::warden::Ancestry;
+
+    #[test]
+    fn a_known_parent_passes_on_its_policy_or_the_floor() {
+        let cap = nested_cap(Ancestry::Atrium(7), |_| Some(TrustMode::Edits)).unwrap();
+        assert_eq!(
+            (cap.parent, cap.ceiling, cap.sure),
+            (7, TrustMode::Edits, true)
+        );
+        let cap = nested_cap(Ancestry::Atrium(7), |_| None).unwrap();
+        assert_eq!(cap.ceiling, TrustMode::Plan);
+    }
+
+    /// A suspected parent caps to the floor and never consults a registry,
+    /// which a pane could have forged to say `skip`.
+    #[test]
+    fn a_suspected_parent_caps_to_the_floor_without_reading_a_policy() {
+        let cap = nested_cap(Ancestry::Suspected(40), |_| {
+            panic!("a suspected parent's registry must not be read")
+        })
+        .unwrap();
+        assert_eq!(
+            (cap.parent, cap.ceiling, cap.sure),
+            (40, TrustMode::Plan, false)
+        );
+    }
+
+    /// No evidence of nesting: nothing to cap (Unknown is reported by the caller).
+    #[test]
+    fn no_evidence_is_no_cap() {
+        for a in [
+            Ancestry::NoneFound,
+            Ancestry::Unknown,
+            Ancestry::Unsupported,
+        ] {
+            assert_eq!(nested_cap(a, |_| Some(TrustMode::Plan)), None, "{a:?}");
+        }
+    }
 }
 
 /// Is this argv a launch that hosts a session, where the first-run offer of

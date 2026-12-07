@@ -114,12 +114,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// How far the ancestry walk goes before giving up. A bound, not a policy: it
-/// stops a corrupt or cyclic table from spinning. Exhausting it yields
-/// [`Ancestry::Unknown`], never "no ancestor" — see [`walk_to_atrium`].
-#[cfg(unix)]
-const MAX_HOPS: usize = 64;
-
 /// Something the warden noticed. Never fatal on its own — the operator decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alert {
@@ -149,6 +143,13 @@ impl Alert {
 pub enum Ancestry {
     /// The nearest ancestor running *this* atrium binary, by `(dev, ino)`.
     Atrium(u32),
+    /// The nearest ancestor whose executable could not be read but which could
+    /// be an atrium: its kernel name starts `atrium`, or it has a session
+    /// registry. Evidence of nesting, so the launch caps to the safe floor
+    /// without reading a policy (the registry is writable by any pane). An agent
+    /// can bring this about on purpose, and doing so caps it rather than freeing
+    /// it.
+    Suspected(u32),
     /// The walk completed and there is no atrium ancestor: a top-level session.
     NoneFound,
     /// The walk could not be completed — the process table was unreadable, a hop
@@ -588,6 +589,11 @@ fn verdict_for(pid: u32, me: u32, ancestry: Ancestry, in_our_panes: Option<bool>
             None => Verdict::Unproven("its session id could not be read"),
         },
         Ancestry::Unknown => Verdict::Unproven("the ancestry walk did not complete"),
+        // The same hops the walk reported as Unknown before `Suspected` existed;
+        // the warden's answer for them is unchanged.
+        Ancestry::Suspected(_) => {
+            Verdict::Unproven("an ancestor that may be an atrium could not be identified")
+        }
         // No implementation on this platform; the gap is reported once by
         // `check_descendants`, not once per candidate.
         Ancestry::Unsupported => Verdict::Accounted,
@@ -737,18 +743,25 @@ impl ProcTable {
 /// and answering for a grandchild that belongs to an intermediate) are all
 /// properties of this walk, and all are now covered.
 ///
-/// `is_atrium` returns `None` for "cannot tell", which propagates to
+/// `is_atrium` answers [`Hop::Unknown`] for "cannot tell", which propagates to
 /// [`Ancestry::Unknown`] rather than being read as "not an atrium". The difference
 /// is the whole fail-closed story: "not an atrium" continues the walk and can end
-/// in `NoneFound`, i.e. no ceiling.
+/// in `NoneFound`, i.e. no ceiling. [`Hop::Suspect`] (unreadable, but it could
+/// be the atrium) ends the walk as [`Ancestry::Suspected`], which caps.
 #[cfg(unix)]
 fn walk_to_atrium(
     parent_of: &dyn Fn(u32) -> Option<u32>,
-    is_atrium: &mut dyn FnMut(u32) -> Option<bool>,
+    is_atrium: &mut dyn FnMut(u32) -> Hop,
     start: u32,
 ) -> Ancestry {
+    // No hop limit: the walk ends at init, at an answer, or on a pid it has
+    // already passed (a corrupt, cyclic table: Unproven, not "no ancestor").
+    // Every step adds a new pid from a finite table, so it terminates. A fixed
+    // limit (64) was an escape: a pane launched atrium under 65 nested shells,
+    // the walk ran out of hops as Unknown, and Unknown applies no ceiling.
+    let mut passed = HashSet::from([start]);
     let mut cur = start;
-    for _ in 0..MAX_HOPS {
+    loop {
         // Check each PARENT, never `start` itself — the first version compared
         // the current entry while carrying the parent's pid, so atrium matched
         // itself on the first hop and reported its own parent as the ancestor.
@@ -758,16 +771,17 @@ fn walk_to_atrium(
         if ppid <= 1 || ppid == cur {
             return Ancestry::NoneFound;
         }
+        if !passed.insert(ppid) {
+            return Ancestry::Unknown;
+        }
         match is_atrium(ppid) {
-            Some(true) => return Ancestry::Atrium(ppid),
-            Some(false) => {}
-            None => return Ancestry::Unknown,
+            Hop::Atrium => return Ancestry::Atrium(ppid),
+            Hop::NotAtrium => {}
+            Hop::Suspect => return Ancestry::Suspected(ppid),
+            Hop::Unknown => return Ancestry::Unknown,
         }
         cur = ppid;
     }
-    // Out of hops: a cycle or a table longer than any real ancestry. Unproven,
-    // not "no ancestor" — the fail-closed direction.
-    Ancestry::Unknown
 }
 
 /// Memoised "is this pid running the same executable file as us?".
@@ -775,10 +789,30 @@ fn walk_to_atrium(
 /// Identity is `(st_dev, st_ino)` of the KERNEL's executable for the pid, not a
 /// name and not a path string. See the module docs for why a name is worthless
 /// here (`exec -a atrium /bin/sleep`, verified on this host).
+/// What one hop of the ancestry walk is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "only the unix walk uses it; `unreadable_hop` is tested everywhere"
+    )
+)]
+enum Hop {
+    /// Running this atrium binary, by `(dev, ino)`.
+    Atrium,
+    /// Not an atrium: the walk goes on to its parent.
+    NotAtrium,
+    /// Unreadable, but it could be the atrium (see [`unreadable_hop`]).
+    Suspect,
+    /// Cannot tell, and no evidence either way.
+    Unknown,
+}
+
 #[cfg(unix)]
 struct ExeIds {
     mine: Option<Option<(u64, u64)>>,
-    seen: HashMap<u32, Option<bool>>,
+    seen: HashMap<u32, Hop>,
     /// The pids with an atrium session registry, read once, when a hop first
     /// cannot be read (see [`unreadable_hop`]).
     registered: Option<HashSet<u32>>,
@@ -794,25 +828,29 @@ impl ExeIds {
         }
     }
 
-    /// `None` means "cannot tell", which the walk turns into `Unknown`.
-    fn is_atrium(&mut self, pid: u32) -> Option<bool> {
+    /// [`Hop::Unknown`] means "cannot tell", which the walk turns into `Unknown`.
+    fn is_atrium(&mut self, pid: u32) -> Hop {
         let mine = *self
             .mine
             .get_or_insert_with(|| exe_identity(std::process::id()));
         // If we cannot identify our OWN executable there is nothing to compare
         // against, and every answer would be a guess.
-        let mine = mine?;
+        let Some(mine) = mine else {
+            return Hop::Unknown;
+        };
         if let Some(hit) = self.seen.get(&pid) {
             return *hit;
         }
         let ans = match exe_identity(pid) {
-            Some(id) => Some(id == mine),
+            Some(id) if id == mine => Hop::Atrium,
+            Some(_) => Hop::NotAtrium,
             None => {
                 let (foreign, comm) = owner_and_name(pid);
                 let registered = self
                     .registered
                     .get_or_insert_with(session_pids)
-                    .contains(&pid);
+                    .contains(&pid)
+                    && registry_is_current(pid);
                 unreadable_hop(foreign, registered, comm.as_deref())
             }
         };
@@ -836,8 +874,12 @@ impl ExeIds {
 /// its parent, unless it could be the atrium itself:
 /// - its kernel `comm` starts with `atrium` (for a foreign process, the name
 ///   of an atrium run as another user; for ours, the name `execve` gave it), or
-/// - its pid has an atrium session registry (`atrium-session-<pid>.pids`), or
-/// - there is no name to go on (it vanished mid-walk).
+/// - its pid has an atrium session registry (`atrium-session-<pid>.pids`).
+///
+/// Either of those is [`Hop::Suspect`]: evidence of nesting, which ends the walk
+/// as [`Ancestry::Suspected`] and caps the launch to the safe floor. With no name
+/// to go on (it vanished mid-walk) and no registry, there is no evidence either
+/// way: [`Hop::Unknown`], reported and not capped.
 ///
 /// Why this cannot be turned into "no ceiling" (reviewed adversarially):
 /// - Skipping a hop never ends the walk. The parent chain comes from the
@@ -857,14 +899,14 @@ impl ExeIds {
 ///   that file (same uid), but would also need the atrium unreadable and
 ///   started under another name, neither of which it controls.
 ///
-/// What the "could be the atrium" answer is NOT: a security boundary. An agent
-/// can trigger it on purpose (a non-dumpable intermediate whose `comm` it set to
-/// `atrium…`, or a forged registry file under `/tmp`), which ends the walk in
-/// [`Ancestry::Unknown`]. The launch path reports Unknown and applies no ceiling
-/// (see `main.rs`: it cannot cap every bare-terminal launch whose probe fails),
-/// so this leaves the same escape the walk always had for an agent that can
-/// make a hop unreadable; it does not add one. Capping on Unknown is a separate
-/// product decision.
+/// An agent can bring a `Suspect` about on purpose (a non-dumpable intermediate
+/// whose `comm` it set to `atrium…`, or a forged registry file under `/tmp`).
+/// Until 0.49.0 that ended the walk in `Unknown`, which applies no ceiling, so it
+/// was an escape. As `Suspected` it caps to the floor without reading any
+/// registry policy, so forging one gains nothing and costs the agent its
+/// posture. A false positive needs an unreadable process named `atrium…` above
+/// an ordinary launch, which a top-level session has no reason to have; it is
+/// capped to Plan and told why.
 ///
 /// `foreign_owner` no longer changes the answer; it is kept so the decision
 /// and its tests say which case they are about. Pure, tested everywhere.
@@ -875,18 +917,15 @@ impl ExeIds {
         reason = "only the unix descent check calls it; pure, so it is tested everywhere"
     )
 )]
-fn unreadable_hop(
-    foreign_owner: bool,
-    registered_session: bool,
-    comm: Option<&str>,
-) -> Option<bool> {
+fn unreadable_hop(foreign_owner: bool, registered_session: bool, comm: Option<&str>) -> Hop {
     let _ = foreign_owner;
     if registered_session {
-        return None;
+        return Hop::Suspect;
     }
     match comm {
-        Some(name) if !name.trim().starts_with("atrium") => Some(false),
-        _ => None,
+        Some(name) if name.trim().starts_with("atrium") => Hop::Suspect,
+        Some(_) => Hop::NotAtrium,
+        None => Hop::Unknown,
     }
 }
 
@@ -912,6 +951,81 @@ fn owner_and_name(_pid: u32) -> (bool, Option<String>) {
     (false, None)
 }
 
+/// Was `pid`'s session registry written after the process now holding that pid
+/// started? A crashed atrium leaves its registry behind; once its pid is reused
+/// by an unreadable process (`systemd --user`, `sshd-session`, `sudo`), the
+/// stale file would make that process look like an atrium and cap an ordinary
+/// launch. A registry an atrium is using is rewritten as its panes change, so it
+/// is never older than the atrium itself. When either time cannot be read the
+/// registry counts (a forged one only ever adds a cap). Linux only; elsewhere
+/// there is no start time to compare, and every registry counts.
+#[cfg(target_os = "linux")]
+fn registry_is_current(pid: u32) -> bool {
+    let written = std::fs::metadata(crate::reap::registry_path(pid)).and_then(|m| m.modified());
+    match (written, process_started_at(pid)) {
+        (Ok(written), Some(started)) => registry_is_current_at(written, started),
+        _ => true,
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn registry_is_current(_pid: u32) -> bool {
+    true
+}
+
+/// The comparison behind [`registry_is_current`], with two seconds of slack
+/// for the start time's tick granularity and filesystem timestamps. Pure.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only Linux reads a start time; pure, so tested everywhere"
+    )
+)]
+fn registry_is_current_at(written: std::time::SystemTime, started: std::time::SystemTime) -> bool {
+    written + std::time::Duration::from_secs(2) >= started
+}
+
+/// When `pid` started, from `/proc/<pid>/stat` (readable for every process,
+/// non-dumpable or another user's) and the boot time in `/proc/stat`.
+#[cfg(target_os = "linux")]
+fn process_started_at(pid: u32) -> Option<std::time::SystemTime> {
+    let ticks = start_ticks_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+    let btime: u64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    // USER_HZ, the unit of `starttime`, is 100 on every Linux target Rust ships
+    // std for except alpha; the two seconds of slack absorb a coarser tick.
+    Some(
+        std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(btime)
+            + std::time::Duration::from_millis(ticks.saturating_mul(10)),
+    )
+}
+
+/// Field 22 (`starttime`) of a `/proc/<pid>/stat` line. The name before it is
+/// parenthesised and may contain anything, so the fields are counted from the
+/// LAST `)`: field 3 (`state`) is the first after it, so `starttime` is the
+/// 20th. Pure.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only Linux reads /proc; pure, so tested everywhere"
+    )
+)]
+fn start_ticks_from_stat(stat: &str) -> Option<u64> {
+    stat[stat.rfind(')')? + 1..]
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 /// Is the process at `pid` running the **same executable file** as this one?
 ///
 /// `None` means "cannot tell" — a vanished process, a denied read — and callers
@@ -923,7 +1037,13 @@ fn owner_and_name(_pid: u32) -> (bool, Option<String>) {
 /// verified on this host.
 #[cfg(unix)]
 pub fn same_binary(pid: u32) -> Option<bool> {
-    ExeIds::new().is_atrium(pid)
+    // A suspect is "cannot tell" here, as it always was: the sweep acts only on
+    // a proven answer.
+    match ExeIds::new().is_atrium(pid) {
+        Hop::Atrium => Some(true),
+        Hop::NotAtrium => Some(false),
+        Hop::Suspect | Hop::Unknown => None,
+    }
 }
 
 /// Windows has no ancestry or identity plumbing here yet — see [`atrium_ancestor`]
@@ -1278,9 +1398,11 @@ mod tests {
             &|pid| map.get(&pid).copied(),
             &mut |pid| {
                 if unknown.contains(&pid) {
-                    None
+                    Hop::Unknown
+                } else if atrium.contains(&pid) {
+                    Hop::Atrium
                 } else {
-                    Some(atrium.contains(&pid))
+                    Hop::NotAtrium
                 }
             },
             start,
@@ -1517,26 +1639,126 @@ mod tests {
     fn an_unreadable_hop_is_skipped_unless_it_could_be_the_atrium() {
         // Ubuntu 26.04: our own `systemd --user` and `sshd-session` are
         // non-dumpable. Not an atrium; keep walking.
-        assert_eq!(unreadable_hop(false, false, Some("systemd")), Some(false));
-        assert_eq!(
-            unreadable_hop(false, false, Some("sshd-session")),
-            Some(false)
-        );
+        let not = Hop::NotAtrium;
+        assert_eq!(unreadable_hop(false, false, Some("systemd")), not);
+        assert_eq!(unreadable_hop(false, false, Some("sshd-session")), not);
         // Another user's sshd / sudo / WSL relay: the same.
-        assert_eq!(
-            unreadable_hop(true, false, Some("sshd-session")),
-            Some(false)
-        );
-        assert_eq!(unreadable_hop(true, false, Some("Relay(282)")), Some(false));
-        assert_eq!(unreadable_hop(true, false, Some("sudo")), Some(false));
+        assert_eq!(unreadable_hop(true, false, Some("sshd-session")), not);
+        assert_eq!(unreadable_hop(true, false, Some("Relay(282)")), not);
+        assert_eq!(unreadable_hop(true, false, Some("sudo")), not);
         // Named atrium, ours or another user's: it may really be one.
-        assert_eq!(unreadable_hop(false, false, Some("atrium")), None);
-        assert_eq!(unreadable_hop(true, false, Some("atrium")), None);
+        assert_eq!(unreadable_hop(false, false, Some("atrium")), Hop::Suspect);
+        assert_eq!(unreadable_hop(true, false, Some("atrium")), Hop::Suspect);
         // A registered atrium session, whatever its name says.
-        assert_eq!(unreadable_hop(false, true, Some("bash")), None);
-        assert_eq!(unreadable_hop(true, true, Some("sshd")), None);
-        // No name to go on (it vanished mid-walk).
-        assert_eq!(unreadable_hop(false, false, None), None);
+        assert_eq!(unreadable_hop(false, true, Some("bash")), Hop::Suspect);
+        assert_eq!(unreadable_hop(true, true, Some("sshd")), Hop::Suspect);
+        // No name to go on (it vanished mid-walk), and no registry.
+        assert_eq!(unreadable_hop(false, false, None), Hop::Unknown);
+    }
+
+    /// An unreadable hop that could be the atrium is evidence of nesting, not a
+    /// gap in the walk: it comes back `Suspected`, which the launch caps. The
+    /// attack this closes: an agent names a non-dumpable intermediate `atrium…`
+    /// (`prctl(PR_SET_NAME)`), or writes a registry file for its pid, so the walk
+    /// stops there. That used to end in `Unknown`, which applied no ceiling; now
+    /// it caps the agent instead of freeing it.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_hop_that_could_be_the_atrium_is_suspected() {
+        // 50 (the new atrium) -> 40 (unreadable) -> 30 (the real atrium) -> 1.
+        let parent_of = |p: u32| match p {
+            50 => Some(40),
+            40 => Some(30),
+            30 => Some(1),
+            _ => None,
+        };
+        for (registered, comm) in [
+            (false, Some("atrium")),
+            (false, Some("atrium-decoy")),
+            (true, Some("bash")),
+            (true, None),
+        ] {
+            let mut is_atrium = |p: u32| match p {
+                40 => unreadable_hop(false, registered, comm),
+                30 => Hop::Atrium,
+                _ => Hop::NotAtrium,
+            };
+            assert_eq!(
+                walk_to_atrium(&parent_of, &mut is_atrium, 50),
+                Ancestry::Suspected(40),
+                "registered={registered} comm={comm:?}"
+            );
+        }
+        // A hop that vanished mid-walk, with no registry, is no evidence either
+        // way: it stays Unknown (reported, not capped).
+        let mut vanished = |p: u32| match p {
+            40 => unreadable_hop(false, false, None),
+            _ => Hop::NotAtrium,
+        };
+        assert_eq!(
+            walk_to_atrium(&parent_of, &mut vanished, 50),
+            Ancestry::Unknown
+        );
+    }
+
+    /// A deep chain is walked to its end. A fixed hop limit (64) used to end it
+    /// as Unknown, which applies no ceiling: a pane escaped its cap by launching
+    /// atrium under 65 nested `sh -c`, no decoy needed (adversarial review).
+    #[cfg(unix)]
+    #[test]
+    fn a_deep_chain_still_reaches_the_atrium_above_it() {
+        // 1000 -> 999 -> ... -> 11 -> 10 (atrium) -> 1.
+        let mut edges: Vec<(u32, u32)> = (11..=1000).map(|p| (p, p - 1)).collect();
+        edges.push((10, 1));
+        assert_eq!(walk(&edges, &[10], &[], 1000), Ancestry::Atrium(10));
+        // And with no atrium at the top, a deep chain is a top-level session.
+        assert_eq!(walk(&edges, &[], &[], 1000), Ancestry::NoneFound);
+    }
+
+    /// A registry is evidence only if it was written after the process now
+    /// holding that pid started: a crashed atrium's leftover file, its pid since
+    /// reused by an unreadable `systemd --user`, must not cap a top-level launch.
+    #[test]
+    fn a_registry_older_than_the_process_is_not_evidence() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        assert!(registry_is_current_at(t(1000), t(1000)));
+        assert!(
+            registry_is_current_at(t(2000), t(1000)),
+            "written after start"
+        );
+        assert!(registry_is_current_at(t(999), t(1000)), "within the slack");
+        assert!(!registry_is_current_at(t(500), t(1000)), "a leftover");
+    }
+
+    /// Live: this test process started in the past, and not long ago.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_process_has_a_plausible_start_time() {
+        let started = process_started_at(std::process::id()).expect("readable start time");
+        let now = std::time::SystemTime::now();
+        let age = now.duration_since(started).expect("started in the past");
+        assert!(age < std::time::Duration::from_secs(24 * 3600), "{age:?}");
+    }
+
+    /// `/proc/<pid>/stat`'s start time sits after the parenthesised name, which
+    /// may itself contain spaces and parentheses.
+    #[test]
+    fn the_start_time_is_read_past_a_hostile_name() {
+        let stat = "42 (a) b (c) S 1 42 42 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 12345 0 0";
+        assert_eq!(start_ticks_from_stat(stat), Some(12345));
+        assert_eq!(start_ticks_from_stat("42 (x"), None);
+    }
+
+    /// The warden's verdict on a suspected ancestor is unchanged from what the
+    /// same walk gave before (`Unknown`): unproven, so it is reported.
+    #[cfg(unix)]
+    #[test]
+    fn a_suspected_ancestor_is_unproven_to_the_warden() {
+        assert!(matches!(
+            verdict_for(100, 1, Ancestry::Suspected(40), None),
+            Verdict::Unproven(_)
+        ));
     }
 
     /// Skipping an unreadable hop never ends the walk short of an atrium above
@@ -1553,8 +1775,8 @@ mod tests {
         };
         let mut is_atrium = |p: u32| match p {
             40 => unreadable_hop(false, false, Some("systemd")),
-            30 => Some(true),
-            _ => Some(false),
+            30 => Hop::Atrium,
+            _ => Hop::NotAtrium,
         };
         assert_eq!(
             walk_to_atrium(&parent_of, &mut is_atrium, 50),
