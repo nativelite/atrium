@@ -77,7 +77,7 @@ Targets are a pane **id** (its numeric agent id) or a **role** label (`dev_1`); 
 | `atrium ctl bus sub <topic…>` / `unsub [<topic…>]` | Subscribe (merged; `*` = firehose) or unsubscribe (empty ⇒ all) the caller. Subscribing opts you into wakes: an event on that topic is typed into your pane once you are idle. | `{"ok":true,"subscribed":["deploy","*"]}` |
 | `atrium ctl bus feed [--since <seq>]` | Pull the caller's subscribed events with `seq > since` (no echo of your own); returns a `cursor` to resume from. | `{"ok":true,"feed":[{"seq":7,"topic":"deploy",…}],"cursor":7}` |
 | `atrium ctl bus resolve <seq>` | Mark a `decision_needed` event answered (clears the bar/panel escalation). | `{"ok":true,"seq":7,"resolved":true}` |
-| `atrium ctl bus resolutions [--since <ms>]` | Decisions answered after a cursor, with who answered: what a bridge reads to carry an answer back. Token-free. | `{"ok":true,"resolutions":[{"seq":41,"resolved_at":1794932900000,"by":"lead"}],"cursor":1794932900000}` |
+| `atrium ctl bus resolutions [--since <ms>]` | Decisions answered at or after a cursor, with who answered: what a bridge reads to carry an answer back. The cursor is inclusive (two answers can share a millisecond); drop the seqs already seen at it. Token-free. | `{"ok":true,"resolutions":[{"seq":41,"resolved_at":1794932900000,"by":"lead"}],"cursor":1794932900000}` |
 | `atrium ctl bus topics` | List the active topics with how many panes subscribe to each — discoverability before you `sub`. | `{"ok":true,"topics":[{"topic":"deploy","subs":2},…]}` |
 | `atrium ctl ping [--timeout <ms>]` | Is the session answering? Exit `0` when its run loop replied, exit `1` with one line (no endpoint, connection refused, timeout) otherwise; never waits past the timeout (1000 ms by default, 30000 at most). Needs no token; made for a liveness probe (see [reading from a host](#reading-the-control-plane-from-a-host)). | `{"ok":true,"atrium":"0.47.0","uptime_ms":90500}` |
 | `atrium ctl metrics` | The session's counters in the Prometheus text exposition format (`--json`: the raw reply): panes by state, wakes delivered, held inboxes, bus depth and last seq, open decisions, uptime. Counts only; needs no token. | `atrium_panes{state="working"} 2` … or `{"ok":true,"atrium":"0.47.0","uptime_ms":90500,"panes":{…},…}` |
@@ -398,7 +398,7 @@ One object per line, both directions, at most 64 KiB:
 ### What a relayed event is
 
 - It is stored with `origin` and `hop` (abus 0.3), sent as `remote:<origin>`, and **woken like any operator's publish**: the agent panes subscribed to its topic, never a shell (see [Where an operator's text may land](#where-an-operators-text-may-land)). The wake reads `from teammate "remote:build-a/dev_1"`.
-- The bus's rate cap is keyed on the sender, so **each remote pane has its own budget**: one chatty remote pane does not silence another.
+- The bus's rate cap is keyed on the sender, so **each remote pane has its own budget**: one chatty remote pane does not silence another. The origin's session also has **one budget across all its panes** (60 per 10 s), since a pane label is the peer's to choose and rotate.
 - It is audited as `operator:<name>` with `relay <topic> <kind> origin=<o> hop=<h> fields=N`.
 - Only `bus relay` sets an origin; a pane's `bus pub` cannot pass itself off as remote, and a pane cannot relay.
 
@@ -410,7 +410,9 @@ A `--decision` raised in one session appears in the other as an open decision. W
 
 - A bridge with **no saved state starts at the present** (`--start now`, the default): what the bus already holds is history, and a bridge switched on later does not replay it. `--start beginning` sends the whole ring first.
 - With `--state <file>` the bridge keeps its cursors and which local seqs hold which remote events, and a restarted bridge resumes from its cursor: what was published while it was down is sent once, nothing earlier is sent again.
-- An inbound event already relayed (same origin and seq), this session's own, or past `--max-hops` is dropped with one stderr line. So is a `resolve` for a decision this session never received.
+- An inbound event already relayed (same origin and seq), this session's own, or past `--max-hops` is dropped with one stderr line. So is a `resolve` for a decision this session never received, and a `resolve` for one of this session's own seqs unless it is a decision this bridge sent out on a topic it sends.
+- A stdin line over 64 KiB is skipped to its newline without being held, and reported.
+- The bridge knows its own answers by the seqs the session told it it resolved, not by `--operator`, so a single-token file does not make it echo them. Only answers to decisions it sent out go out.
 - An empty `bus feed` or `bus resolutions` pull is a poll and leaves no audit row; one that returned something is recorded.
 
 ## Attaching a terminal: `atrium attach`

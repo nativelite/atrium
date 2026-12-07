@@ -110,7 +110,8 @@ fn serde_free_log(fx: &Fx) -> String {
 }
 
 /// Each remote pane has its own rate budget: one chatty remote pane is capped
-/// without silencing another relayed through the same bridge.
+/// without silencing another relayed through the same bridge (within its
+/// session's budget, below).
 #[test]
 fn relayed_events_are_rate_capped_per_remote_pane() {
     let mut fx = Fx::new();
@@ -124,6 +125,24 @@ fn relayed_events_are_rate_capped_per_remote_pane() {
     assert!(err(&v).contains("rate cap"), "{v}");
     assert!(ok(
         &fx.apply(&ops, &op(BRIDGE, &relay("t", "a/p2", 1, "{}")))
+    ));
+}
+
+/// A peer that rotates its pane labels gets a fresh per-pane budget each time,
+/// so the origin's session has one budget across all its labels; another
+/// session relayed by the same bridge is not touched by it.
+#[test]
+fn relayed_events_are_rate_capped_per_remote_session() {
+    let mut fx = Fx::new();
+    let ops = operators(&["bus relay"]);
+    for i in 0..atrium::bus::RELAY_SESSION_RATE_MAX {
+        let v = fx.apply(&ops, &op(BRIDGE, &relay("t", &format!("a/p{i}"), 1, "{}")));
+        assert!(ok(&v), "{v}");
+    }
+    let v = fx.apply(&ops, &op(BRIDGE, &relay("t", "a/fresh", 1, "{}")));
+    assert!(err(&v).contains("rate cap"), "{v}");
+    assert!(ok(
+        &fx.apply(&ops, &op(BRIDGE, &relay("t", "b/p1", 1, "{}")))
     ));
 }
 
@@ -176,13 +195,20 @@ fn resolutions_are_a_cursor_with_who_answered() {
     assert_eq!(got, vec![(d1, "lead"), (d2, "operator:bridge")], "{v}");
     let cursor = int(&v, "cursor");
     assert!(cursor > 0);
-    let v = read(&mut fx, cursor);
-    assert_eq!(
+    // Inclusive of the cursor's millisecond (a second answer can land in it
+    // after a read): what was resolved then is read again, and the reader
+    // drops the seqs it saw; past it, nothing.
+    let len = |v: &Value| {
         v.get("resolutions")
             .and_then(Value::as_array)
-            .map(<[Value]>::len),
-        Some(0)
+            .map(<[Value]>::len)
+    };
+    let again = read(&mut fx, cursor);
+    assert!(
+        matches!(len(&again), Some(1..=2)),
+        "the cursor's millisecond is read again: {again}"
     );
+    assert_eq!(len(&read(&mut fx, cursor + 1)), Some(0));
 }
 
 /// A reader whose cursor fell behind the ring is told which seqs it lost; one

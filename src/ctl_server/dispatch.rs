@@ -1805,7 +1805,9 @@ fn bus_under(
         // An event a bridge carried in from another session (W4). Only an
         // operator relays: a pane cannot pass its own publish off as remote.
         // The sender is `remote:<origin>`, so wakes name where it came from and
-        // the bus's `from`-keyed rate cap gives each remote pane its own budget.
+        // the bus's `from`-keyed rate cap gives each remote pane its own budget;
+        // the bus also holds the origin's session to one budget across all its
+        // labels (a label is the peer's to choose, and to rotate).
         // A relayed topic is admitted as a `--new` publish would be (the remote
         // fleet may use a topic this one has not seen); a declared vocabulary
         // still gates it.
