@@ -857,6 +857,15 @@ impl ExeIds {
 ///   that file (same uid), but would also need the atrium unreadable and
 ///   started under another name, neither of which it controls.
 ///
+/// What the "could be the atrium" answer is NOT: a security boundary. An agent
+/// can trigger it on purpose (a non-dumpable intermediate whose `comm` it set to
+/// `atrium…`, or a forged registry file under `/tmp`), which ends the walk in
+/// [`Ancestry::Unknown`]. The launch path reports Unknown and applies no ceiling
+/// (see `main.rs`: it cannot cap every bare-terminal launch whose probe fails),
+/// so this leaves the same escape the walk always had for an agent that can
+/// make a hop unreadable; it does not add one. Capping on Unknown is a separate
+/// product decision.
+///
 /// `foreign_owner` no longer changes the answer; it is kept so the decision
 /// and its tests say which case they are about. Pure, tested everywhere.
 #[cfg_attr(
