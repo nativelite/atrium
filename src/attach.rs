@@ -21,6 +21,16 @@
 //! 2. the client connects to the attach socket and its first frame presents
 //!    the ticket. A connection without the live ticket is closed.
 //!
+//! **The limit is the same user, as for the ctl socket.** The ticket keeps a
+//! pane from attaching by connecting, but a pane runs as the operator's uid
+//! and can do anything that uid can to the socket's path: rename or unlink
+//! the real socket and bind its own in its place, so that the client presents
+//! its ticket (and its keys) to the pane, or shows the pane's frames. Nothing
+//! on this channel tells the two apart; that would need an authenticated
+//! channel, which neither socket has. A pane that does not do this is never
+//! handed a ticket. What a squatter cannot do is hold the session's exit: the
+//! teardown does not wait on the path.
+//!
 //! An attached terminal types as the person at it: everything a key can do in
 //! an attached session it can do here, `Ctrl+A q` included (which asks first,
 //! since the person may only mean to leave).
@@ -38,11 +48,13 @@ pub const MAX_FRAME: usize = 1 << 20;
 /// How long a ticket stays good after the ctl channel hands it out.
 pub const TICKET_TTL: Duration = Duration::from_secs(15);
 
-/// How long a connection has to present its ticket.
+/// How long a connection has to present its ticket: the whole hello, however
+/// it is sent, not each read of it.
 pub const HELLO_DEADLINE: Duration = Duration::from_secs(5);
 
-/// How long one screen write may block on a terminal that stopped reading
-/// before the terminal is let go (the session detaches it and runs on).
+/// How long one screen write may take in all, on a terminal that stopped
+/// reading or reads a little at a time, before the terminal is let go (the
+/// session detaches it and runs on).
 pub const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The sizes an attached terminal may set: the headless bounds (`--size`).

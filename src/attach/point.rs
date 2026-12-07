@@ -13,7 +13,7 @@ use super::{attached_by, WRITE_DEADLINE};
 use super::{clamp_size, Frame, HELLO_DEADLINE, MAX_FRAME, TICKET_TTL};
 use crate::events::Doorbell;
 use crate::screen::{Screen, SizeSetter, SizeWatch};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -23,6 +23,11 @@ use std::time::{Duration, Instant};
 /// At most this many connections may be in their hello at once; more are
 /// closed unread (a pane can connect as often as it likes).
 const MAX_PENDING: usize = 8;
+
+/// How long the teardown waits, in all, for its wake to connect and then for
+/// the accept thread to end (the socket at the path may not be ours: see
+/// [`AttachPoint`]'s drop).
+const STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// What the ctl channel hands an operator for one attach.
 pub struct Issued {
@@ -72,6 +77,9 @@ struct Shared {
     home: (u16, u16),
     bell: Mutex<Option<Doorbell>>,
     pending: AtomicUsize,
+    /// [`HELLO_DEADLINE`] and [`WRITE_DEADLINE`], shorter in tests.
+    hello_deadline: Duration,
+    write_deadline: Duration,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -107,8 +115,8 @@ impl Shared {
         if let Some(reason) = reason {
             // Not behind a write that is blocked on a terminal that stopped
             // reading: the shutdown below ends that write.
-            if let Ok(mut w) = c.writer.try_lock() {
-                let _ = super::send(&mut *w, &Frame::Bye(reason.to_string()));
+            if let Ok(w) = c.writer.try_lock() {
+                let _ = send_within(&w, &Frame::Bye(reason.to_string()), self.write_deadline);
             }
         }
         let _ = c.handle.shutdown(std::net::Shutdown::Both);
@@ -172,6 +180,16 @@ impl AttachPoint {
     /// Bind the attach socket at `path` for a session laid out at `home`
     /// while nobody is attached, and start accepting.
     pub fn bind(path: &str, home: (u16, u16)) -> io::Result<AttachPoint> {
+        AttachPoint::bind_with(path, home, HELLO_DEADLINE, WRITE_DEADLINE)
+    }
+
+    /// [`bind`](Self::bind), with the hello and write deadlines given.
+    pub(super) fn bind_with(
+        path: &str,
+        home: (u16, u16),
+        hello_deadline: Duration,
+        write_deadline: Duration,
+    ) -> io::Result<AttachPoint> {
         let listener = Arc::new(nlipc::StreamListener::bind(path)?);
         let (keys_tx, keys_rx) = mpsc::channel();
         let (watch, size) = SizeWatch::settable(home);
@@ -182,6 +200,8 @@ impl AttachPoint {
             home,
             bell: Mutex::new(None),
             pending: AtomicUsize::new(0),
+            hello_deadline,
+            write_deadline,
         });
         let accept = {
             let (shared, listener) = (shared.clone(), listener.clone());
@@ -303,12 +323,36 @@ impl AttachPoint {
 }
 
 impl Drop for AttachPoint {
+    /// Never hangs. The accept thread is woken by one connect to the socket's
+    /// path, but a pane (the same user) can unlink or rename that path, or
+    /// bind its own socket there, and then no connect reaches this listener.
+    /// So the wait is bounded, and a thread still parked after it is left
+    /// there: it holds nothing the session needs, returns on any later
+    /// connection (it sees `stopping`), and goes with the process. The socket
+    /// is then not unlinked here, which is right: the path no longer names it.
+    /// The connect is a thread's too: to a squatter whose backlog is full and
+    /// never accepted, a unix connect blocks without end.
     fn drop(&mut self) {
         lock(&self.shared.state).stopping = true;
         self.shared.end(None, Some("the session ended"));
-        self.listener.wake();
+        let end = Instant::now() + STOP_WAIT;
+        let (tx, rx) = mpsc::channel();
+        let path = self.listener.path().to_path_buf();
+        let waking = std::thread::Builder::new()
+            .name("atrium-attach-wake".to_string())
+            .spawn(move || {
+                let _ = tx.send(UnixStream::connect(path).is_ok());
+            })
+            .is_ok();
+        let reached = waking && rx.recv_timeout(STOP_WAIT).unwrap_or(false);
         if let Some(t) = self.accept.take() {
-            let _ = t.join();
+            let end = if reached { end } else { Instant::now() };
+            while !t.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -386,13 +430,13 @@ fn serve(shared: &Arc<Shared>, stream: UnixStream) {
 
 /// Read the hello and, if it presents the live ticket while nobody is
 /// attached, attach the connection. The connection's id when it attached.
+///
+/// The hello has [`HELLO_DEADLINE`] in all, not per read: a client trickling
+/// a byte at a time is cut off like a silent one.
 fn hello(shared: &Arc<Shared>, stream: &UnixStream) -> Option<u64> {
-    let _ = stream.set_read_timeout(Some(HELLO_DEADLINE));
-    let mut reader = stream;
+    let mut reader = Within::new(stream, shared.hello_deadline);
     let refuse = |why: &str| {
-        let mut w = stream;
-        let _ = w.set_write_timeout(Some(Duration::from_secs(2)));
-        let _ = super::send(&mut w, &Frame::Bye(why.to_string()));
+        let _ = send_within(stream, &Frame::Bye(why.to_string()), Duration::from_secs(2));
     };
     let Ok(Some(Frame::Hello(text))) = Frame::read(&mut reader) else {
         return None;
@@ -409,7 +453,6 @@ fn hello(shared: &Arc<Shared>, stream: &UnixStream) -> Option<u64> {
     ));
     let writer = stream.try_clone().ok()?;
     let handle = stream.try_clone().ok()?;
-    let _ = writer.set_write_timeout(Some(WRITE_DEADLINE));
     let (id, mouse) = {
         let mut st = lock(&shared.state);
         let good = st.ticket.as_ref().is_some_and(|t| {
@@ -453,7 +496,8 @@ fn hello(shared: &Arc<Shared>, stream: &UnixStream) -> Option<u64> {
             .as_ref()
             .map(|c| c.writer.clone());
         if let Some(w) = w {
-            let _ = super::send(&mut *lock(&w), &Frame::Output(mouse_seq(true).to_vec()));
+            let on = Frame::Output(mouse_seq(true).to_vec());
+            let _ = send_within(&lock(&w), &on, shared.write_deadline);
         }
     }
     shared.ring();
@@ -474,9 +518,15 @@ impl Write for Sink {
         };
         if let Some((id, writer, mut chunk)) = target {
             chunk.extend_from_slice(bytes);
-            let mut w = lock(&writer);
+            let w = lock(&writer);
+            // One deadline for the whole screen write, however many frames
+            // and however slowly the terminal takes them.
+            let mut out = Within::new(&w, self.shared.write_deadline);
             for piece in chunk.chunks(MAX_FRAME) {
-                if super::send(&mut *w, &Frame::Output(piece.to_vec())).is_err() {
+                if out
+                    .write_all(&Frame::Output(piece.to_vec()).encode())
+                    .is_err()
+                {
                     drop(w);
                     // A terminal that will not take its screen is let go.
                     self.shared.end(Some(id), None);
@@ -485,6 +535,66 @@ impl Write for Sink {
             }
         }
         Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Write `frame` whole to `stream`, giving up once `limit` has passed in all.
+pub(super) fn send_within(stream: &UnixStream, frame: &Frame, limit: Duration) -> io::Result<()> {
+    Within::new(stream, limit).write_all(&frame.encode())
+}
+
+/// The most one `write` through [`Within`] hands the socket. Linux waits out
+/// a send timeout once per buffer it allocates for a write, not once per
+/// call, so one large write to a reader that frees a little at a time never
+/// times out; a write this small is one buffer, one wait.
+const WRITE_CHUNK: usize = 16 << 10;
+
+/// `stream` with one deadline for everything read or written through it. A
+/// socket timeout bounds a single `read` or `write`; a peer that moves a byte
+/// at a time inside it would never hit it. Each call here sets the socket's
+/// timeout to what is left, and fails once nothing is.
+struct Within<'a> {
+    stream: &'a UnixStream,
+    end: Instant,
+}
+
+impl<'a> Within<'a> {
+    fn new(stream: &'a UnixStream, limit: Duration) -> Within<'a> {
+        Within {
+            stream,
+            end: Instant::now() + limit,
+        }
+    }
+
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the deadline passed",
+            ));
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Within<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        let mut s = self.stream;
+        s.read(buf)
+    }
+}
+
+impl Write for Within<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        let mut s = self.stream;
+        s.write(&buf[..buf.len().min(WRITE_CHUNK)])
     }
 
     fn flush(&mut self) -> io::Result<()> {
