@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[cfg(unix)]
 fn args(s: &str) -> Vec<String> {
     s.split_whitespace().map(str::to_string).collect()
 }
