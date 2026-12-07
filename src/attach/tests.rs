@@ -246,6 +246,119 @@ mod live {
         until("detached", || p.attached().is_none());
     }
 
+    /// Run `f` on a thread; its result, or `None` if it is still running
+    /// after `limit` (a hang fails the test instead of hanging it).
+    fn within<T: Send + 'static>(
+        limit: Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
+    /// A pane (the same user) can unlink the attach socket's path, or bind
+    /// its own socket there; then the teardown's wake cannot reach the accept
+    /// thread. The session's end must not wait on it.
+    #[test]
+    fn a_session_ends_promptly_though_a_pane_took_its_socket_path() {
+        let p = point("unlinked");
+        std::fs::remove_file(p.path()).unwrap();
+        assert!(
+            within(Duration::from_secs(3), move || drop(p)).is_some(),
+            "the drop hung on an unlinked socket path"
+        );
+
+        let p = point("squatted");
+        let path = p.path();
+        std::fs::remove_file(&path).unwrap();
+        let squatter = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(
+            within(Duration::from_secs(3), move || drop(p)).is_some(),
+            "the drop hung on a socket path another socket took"
+        );
+        drop(squatter);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The hello's deadline is for the whole hello, not for each read: a
+    /// client that sends one byte at a time, each well inside the deadline,
+    /// is still cut off when the deadline is up (else eight such clients
+    /// hold every pending slot and lock the operator out).
+    #[test]
+    fn a_hello_that_trickles_is_cut_off_at_its_deadline() {
+        use std::io::{Read, Write};
+        let path =
+            std::env::temp_dir().join(format!("atrium-attach-trickle-{}", std::process::id()));
+        let p = AttachPoint::bind_with(
+            &path.to_string_lossy(),
+            (50, 200),
+            Duration::from_millis(500),
+            WRITE_DEADLINE,
+        )
+        .expect("bind");
+        let mut s = nlipc::connect_stream(&p.path()).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        // A hello promising 64 bytes, then one byte every ~150 ms: no read
+        // waits near 500 ms, and the whole would take ten seconds.
+        s.write_all(b"H\x00\x00\x00\x40").unwrap();
+        let start = Instant::now();
+        let closed = loop {
+            if start.elapsed() > Duration::from_secs(3) {
+                break false;
+            }
+            if s.write_all(b"x").is_err() {
+                break true;
+            }
+            let mut buf = [0u8; 64];
+            match s.read(&mut buf) {
+                Ok(0) => break true,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break true,
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let took = start.elapsed();
+        assert!(closed, "a trickling hello held its slot for 3 s");
+        assert!(took < Duration::from_secs(2), "cut off only after {took:?}");
+    }
+
+    /// The write deadline is for the whole frame, not for each write: a
+    /// terminal that takes a little at a time, often enough that no single
+    /// write waits out the deadline, is still let go when it is up.
+    #[test]
+    fn a_terminal_that_reads_a_little_at_a_time_is_let_go_at_the_deadline() {
+        use std::io::Read;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 64 << 10];
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(5) {
+                match b.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        });
+        // 16 MiB at ~640 KiB/s is half a minute of steady progress.
+        let sent = within(Duration::from_secs(3), move || {
+            point::send_within(
+                &a,
+                &Frame::Output(vec![0; 16 << 20]),
+                Duration::from_millis(500),
+            )
+        })
+        .expect("still writing after 3 s: the deadline is per write, not per frame");
+        assert!(sent.is_err(), "the whole frame went in 3 s?");
+    }
+
     /// The socket is owner-only, and removed when the session lets it go.
     #[test]
     fn the_socket_file_is_the_sessions_and_goes_with_it() {
