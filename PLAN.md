@@ -30,6 +30,13 @@ Founder decisions that still shape it (2026-11-15 and 2026-11-16):
 | W5 | `atrium attach <session>` for a headless session | L | a third `Host` variant in `src/run_loop/host.rs` |
 | W6 | Follow-ups: #28 (attached fleet drops startup flashes); #29 (headless and ctl-socket items, closed-pipe panics, e2e timeouts tight under load, the build-commit cache oddity); a mistyped fleet name is asked the mod question before it fails; `atrium recover` and a fleet without ctl print no teams line | S each | any time |
 
+**Status (2026-12-06).** W4 and W5 landed from the founder's own work
+(handoff from a second machine, built and tested on Ubuntu 26.04 / Rust 1.100),
+ported onto `main`, adversarially reviewed and hardened, and ship as 0.49.0
+together with the Ubuntu 26.04 warden fix. W1, W2, W3 and W6 are not done and
+carry to the next release; W4's live proof below ran as the e2e test in
+`tests/atrium/bridge.rs`, not yet as a two-machine run.
+
 W2 and W3 touch `src/mod_cli.rs`, `src/modfiles.rs` and `mod/`. W4 and W5
 touch the bus, the operator path and the run loop's host seam; they do not
 overlap with the mod work and can run beside it.
