@@ -1,6 +1,6 @@
 //! W5: `attach` over the ctl channel. An operator's, named in its entry; a
-//! pane is never handed a terminal on its own session; a session that is not
-//! attachable says so; and the ticket never reaches the audit log.
+//! pane's token is never handed a ticket; a session that is not attachable
+//! says so; and the ticket never reaches the audit log.
 
 use super::operator_tests::{err, ok, op, operators, s, Fx, BRIDGE};
 
@@ -25,13 +25,19 @@ fn attach_is_an_operators_verb_named_in_its_entry() {
 }
 
 /// Named, in a session that was not started `--attachable` (the tests'
-/// session never is): refused with how to start one, and recorded under the
-/// operator's name with what the client said of itself.
+/// session never is): refused with how to start one (on unix; elsewhere,
+/// that attach is not there yet), and recorded under the operator's name
+/// with what the client said of itself.
 #[test]
 fn a_session_that_is_not_attachable_says_how_to_start_one() {
     let mut fx = Fx::new();
     let v = fx.apply(&operators(&["attach"]), &op(BRIDGE, ATTACH));
-    assert!(err(&v).contains("--attachable"), "{v}");
+    let why = if cfg!(unix) {
+        "--attachable"
+    } else {
+        "attach is not available on this platform yet"
+    };
+    assert!(err(&v).contains(why), "{v}");
     let row = fx.last();
     assert_eq!(s(&row, "by"), "operator:bridge");
     assert_eq!(s(&row, "action"), "attach");
