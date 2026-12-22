@@ -1,6 +1,8 @@
 # R&D: warm forks
 
-Status: proposed, nothing run. Total spending cap: **$75**.
+Status: stage 1 run on 2026-12-22 and **passed in print mode** for $2.36 of its
+$5 cap ([results](#stage-1-results)). The check with real atrium panes and
+stage 2 have not been run. Total spending cap: **$75**.
 
 ## The question
 
@@ -51,11 +53,12 @@ Known:
   and git status out of the system prompt.
 - atrium puts per-pane text in the system prompt: the worktree norms
   (`src/worktree.rs`) and the `atrium:role` section (`mod/hooks/role.ts`).
-  Either one should break sharing.
+  Either one was expected to break sharing. Stage 1 showed something else: a
+  fork ignores a new appended system prompt.
 - A teammate may not pass `--fork-session` today (`worker_allowed_flags` in
   `src/ctl/policy.rs`).
 
-Not known, and settled by stage 1:
+Not known before stage 1, and answered in its results:
 
 - Whether a session can be resumed from a different worktree at all.
 - Whether a fork replays its first message as stored or rebuilds it for the new
@@ -91,7 +94,52 @@ measurement itself is wrong and is fixed first.
 **Stop:** P5 fails and no launch flag fixes it. Record the reason and close.
 
 If P5 passes, repeat it once with two real atrium panes and the mod loaded.
-That needs a throwaway patch that moves the role and worktree text.
+That needs a throwaway patch that sends the role and worktree text as a message.
+
+## Stage 1 results
+
+Claude Code 2.1.356, print mode, Sonnet 5.6 at low effort, in a cloud
+container. The scout's context came to about 70K tokens, not the 40K planned.
+Three repeats of each probe. "Shared" is the part of the scout's context that
+the fork read from cache on its first request.
+
+| Probe | Shared | Note |
+|---|---|---|
+| P1 same directory | 100% | |
+| P2 different worktree | 100% | no extra flag needed |
+| P3 with the exclude flag | 100% | the flag made no difference |
+| P4 different appended system prompt | 100% | **expected a miss; see below** |
+| P5 role and worktree in the first new message | 100% | the design we want: pass |
+| P6 different deny rules | 100% | |
+| P7 different permission mode (added) | 100% | |
+| N1 different model, Haiku 5.5 (added) | 0-5% | the negative control that works |
+| N2 different tool list (added) | 100% | |
+
+A fork's first request cost about $0.01. The scout cost about $0.27.
+
+**P4 was a bad control.** Claude Code saves the scout's system prompt in the
+transcript (`prompt_snapshot`) and the fork reuses it. Given a codeword in a new
+`--append-system-prompt`, all three forks said they had none. So a forked pane
+would **silently lose atrium's own role text and worktree norms**, and keep the
+scout's. N1 replaced P4 as the control.
+
+Behaviour in the fork, three out of three each:
+
+- It named its own worktree, not the scout's.
+- An edit to a file the scout had read changed only the fork's worktree.
+- A command denied by a new `--disallowedTools` rule was refused.
+
+What this changes in the design:
+
+- Role, worktree and item must be sent as the fork's first message. That is
+  needed for them to arrive at all, not for the cache.
+- The scout needs a neutral system prompt, because every fork inherits it.
+- A fork must use the scout's model.
+
+Not covered: interactive panes, the mod's `atrium:role` section, other Claude
+Code versions, long builds, and the 5-minute cache (these runs used the 1-hour
+one). A fork's reported `total_cost_usd` includes the scout's cost again, so
+price each run from its own token usage.
 
 ## Stage 2: does it save money? Cap $70
 
@@ -199,8 +247,9 @@ message ID that is also in the scout's transcript.
 
 - `ctl spawn --fork-of <pane>`, with atrium adding the fork flags itself.
   Agents still may not pass them.
-- Role, worktree and item text sent after the shared prefix, not in the system
-  prompt. This changes how a pane is instructed, so it needs its own review.
+- Role, worktree and item text sent as the fork's first message, because new
+  system prompt text is ignored. This changes how a pane is instructed, so it
+  needs its own review.
 - A size limit on scouts, and a warning when a fork's cache was missed.
 - Security review: a fork inherits everything the scout read. It must stay
   inside the caller's subtree, at or below its trust ceiling, and under the same
@@ -208,6 +257,8 @@ message ID that is also in the scout's transcript.
 
 ## Needed before starting
 
-- [ ] Approval of the $75 cap, and which account it runs on
+- [x] Stage 1 approved and run
+- [ ] The two-pane check with real atrium panes and the mod
+- [ ] Approval of stage 2's $70 cap, and which account it runs on
 - [ ] The sibling crates at versions that build `68af6fe`
 - [ ] The four behaviour checks, tested against both commits
