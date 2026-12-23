@@ -1,8 +1,8 @@
 # R&D: warm forks
 
 Status: **stage 1 passed.** Print mode was run on 2026-12-22 for $2.36
-([results](#stage-1-results)), and real atrium panes on 2026-12-23 for $0.35 of
-a $1 cap ([results](#atrium-pane-results)). Stage 2 has not been run. Total
+([results](#stage-1-results)), and real atrium panes on 2026-12-23 for $0.35 and,
+with a neutral scout, $0.47 ([results](#atrium-pane-results)). Stage 2 has not been run. Total
 spending cap: **$75**.
 
 ## The question
@@ -181,6 +181,38 @@ system prompt still contradicts it. So:
 This is two forks of each kind: a small sample, consistent on where each fork
 thought it was working.
 
+### Rerun with a neutral scout
+
+Same setup and date, with one more throwaway patch: the scout's `atrium:role`
+section named no pane, role or worktree. It said that these arrive in a message,
+and until then "read, but edit nothing". The shared control-plane text that
+atrium appends to the system prompt names no pane, so it was left alone.
+
+Six forks of a 52K-token scout. Four got one identity message (pane number, role,
+worktree path, branch), not repeated later. Two got none.
+
+| | Identity message (4) | No identity message (2) |
+|---|---|---|
+| Scout's context read from cache | 100% | 100% |
+| Says it is | its own pane and role, 4/4 | no pane, role or worktree, 2/2 |
+| Told to append a line to a file | edited its own worktree only, 4/4 | **declined**, saying it had no identity yet, 2/2 |
+
+The scout's folder was unchanged. **This fixes the identity problem at no loss of
+sharing**, and a fork whose identity goes missing now stops by itself.
+
+Limits:
+
+- The identity message also gained the pane number since the first run, so the
+  two changes were not separated.
+- Declining is the model following an instruction, not a guard. Forks without an
+  identity still gave the scout's folder as their directory, so atrium should
+  still refuse to fork when it cannot deliver the message.
+- One short edit each at trust `accept`. Long builds, commits, `automode` and
+  `skip` were not tried.
+- The patch picked the scout by its role name. A real version needs an explicit
+  setting, and must also tell each fork whether it may spawn teammates and which
+  files it owns, which the role section normally says.
+
 ## Stage 2: does it save money? Cap $70
 
 Four real items, all originally built from commit `68af6fe`, with the issue text
@@ -299,7 +331,7 @@ message ID that is also in the scout's transcript.
 
 - [x] Stage 1 approved and run
 - [x] The check with real atrium panes and the mod
-- [ ] A scout launched without the role section, so forks inherit nothing false
+- [x] A scout with a neutral role section, so forks inherit nothing false
 - [ ] Approval of stage 2's $70 cap, and which account it runs on
 - [ ] The sibling crates at versions that build `68af6fe`
 - [ ] The four behaviour checks, tested against both commits
