@@ -1,8 +1,9 @@
 # R&D: warm forks
 
-Status: stage 1 run on 2026-12-22 and **passed in print mode** for $2.36 of its
-$5 cap ([results](#stage-1-results)). The check with real atrium panes and
-stage 2 have not been run. Total spending cap: **$75**.
+Status: **stage 1 passed.** Print mode was run on 2026-12-22 for $2.36
+([results](#stage-1-results)), and real atrium panes on 2026-12-23 for $0.35 of
+a $1 cap ([results](#atrium-pane-results)). Stage 2 has not been run. Total
+spending cap: **$75**.
 
 ## The question
 
@@ -136,10 +137,49 @@ What this changes in the design:
 - The scout needs a neutral system prompt, because every fork inherits it.
 - A fork must use the scout's model.
 
-Not covered: interactive panes, the mod's `atrium:role` section, other Claude
-Code versions, long builds, and the 5-minute cache (these runs used the 1-hour
-one). A fork's reported `total_cost_usd` includes the scout's cost again, so
-price each run from its own token usage.
+Not covered: other Claude Code versions, long builds, and the 5-minute cache
+(these runs used the 1-hour one). In print mode a fork's reported
+`total_cost_usd` includes the scout's cost again, so price each run from its own
+token usage.
+
+## Atrium pane results
+
+atrium 0.49.1, headless, mod 0.3.0 loaded, trust `accept`, Claude Code 2.1.357,
+Sonnet 5.6. A scout pane read three files (55K tokens of context). Four forks
+were then opened with `ctl spawn --worktree`. The only patch let a spawn pass
+`--fork-session`. Two forks got an identity in their first message and two did
+not. An ordinary pane was opened for comparison.
+
+| | No identity message (b1, b3) | Identity in the first message (b2, b4) | Ordinary pane |
+|---|---|---|---|
+| Scout's context read from cache | 100% | 100% | not a fork |
+| Says it is | **pane 0, "scout"** | b2: its new role; b4: still pane 0, "scout" | itself |
+| Says it works in | **the scout's folder** | its own worktree | its own worktree |
+| Told to append a line to a file | **stopped for approval** | edited its own worktree | not tried |
+
+**Sharing works in real panes, but a fork without an identity believes it is
+the scout.** The saved system prompt holds the scout's `atrium:role` section and
+none of the fork's worktree norms, and the mod does not replace it.
+
+The approval stop is most likely an edit aimed at the scout's folder: the same
+edit inside a fork's own worktree went through unasked. The transcript does not
+record the pending path, so that is an inference. Nothing was changed in the
+scout's folder. Whether `automode` or `skip` would let such an edit through was
+not tested; assume it would.
+
+**A message is not quite enough.** b4 worked in the right place but answered
+"pane=0, role scout (per system prompt; this message now calls me b4)". Its
+system prompt still contradicts it. So:
+
+- The scout must start with **no role section**, only text that is true of every
+  fork.
+- The first message must give role, pane number, worktree path and branch, and
+  must arrive before any task. `ctl spawn --fork-of` should hold other sends
+  until it has.
+- atrium should refuse a fork if it cannot deliver that message.
+
+This is two forks of each kind: a small sample, consistent on where each fork
+thought it was working.
 
 ## Stage 2: does it save money? Cap $70
 
@@ -258,7 +298,8 @@ message ID that is also in the scout's transcript.
 ## Needed before starting
 
 - [x] Stage 1 approved and run
-- [ ] The two-pane check with real atrium panes and the mod
+- [x] The check with real atrium panes and the mod
+- [ ] A scout launched without the role section, so forks inherit nothing false
 - [ ] Approval of stage 2's $70 cap, and which account it runs on
 - [ ] The sibling crates at versions that build `68af6fe`
 - [ ] The four behaviour checks, tested against both commits
