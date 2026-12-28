@@ -34,6 +34,29 @@ fn parent_of(pid: u32) -> Option<u32> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
+/// The pid of the `sh -i` atrium hosts in `p`, as that shell reports it.
+#[cfg(unix)]
+fn hosted_shell_pid(p: &mut pty::Pty) -> u32 {
+    // Have the hosted shell tell us its own pid, so we can watch it directly.
+    // The marker is split across two quoted strings so the shell's echo of the
+    // typed line ("echo \"$m\"\"=$$\"") cannot contain `atriumpid=` — only the
+    // command's actual output does. Without that, read_until matches the echo
+    // and returns before the shell has run anything.
+    p.write(b"m=atriumpid; echo \"$m\"\"=$$\"\r\n").unwrap();
+    let out = read_until(p, b"atriumpid=", Duration::from_secs(15));
+    let text = String::from_utf8_lossy(&out);
+    let shell_pid: u32 = text
+        .split("atriumpid=")
+        .nth(1)
+        .and_then(|s| {
+            let d: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+            d.parse().ok()
+        })
+        .unwrap_or_else(|| panic!("no shell pid in: {text:?}"));
+    assert!(pid_alive(shell_pid), "hosted shell never came up");
+    shell_pid
+}
+
 /// **Closing the terminal window must not orphan the agents.** A terminal that
 /// goes away sends SIGHUP; atrium's teardown (which kills every pane) only runs
 /// when the event loop exits normally, so without a handler the default action
@@ -45,23 +68,7 @@ fn parent_of(pid: u32) -> Option<u32> {
 fn sighup_does_not_orphan_hosted_panes() {
     let mut p = pty::Pty::spawn(env!("CARGO_BIN_EXE_atrium"), &["sh", "-i"], 24, 80).unwrap();
 
-    // Have the hosted shell tell us its own pid, so we can watch it directly.
-    // The marker is split across two quoted strings so the shell's echo of the
-    // typed line ("echo \"$m\"\"=$$\"") cannot contain `atriumpid=` — only the
-    // command's actual output does. Without that, read_until matches the echo
-    // and returns before the shell has run anything.
-    p.write(b"m=atriumpid; echo \"$m\"\"=$$\"\r\n").unwrap();
-    let out = read_until(&mut p, b"atriumpid=", Duration::from_secs(15));
-    let text = String::from_utf8_lossy(&out);
-    let shell_pid: u32 = text
-        .split("atriumpid=")
-        .nth(1)
-        .and_then(|s| {
-            let d: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-            d.parse().ok()
-        })
-        .unwrap_or_else(|| panic!("no shell pid in: {text:?}"));
-    assert!(pid_alive(shell_pid), "hosted shell never came up");
+    let shell_pid = hosted_shell_pid(&mut p);
 
     let atrium = parent_of(shell_pid).expect("could not locate the atrium process");
     let _ = std::process::Command::new("kill")
@@ -80,6 +87,44 @@ fn sighup_does_not_orphan_hosted_panes() {
         .args(["-KILL", &shell_pid.to_string()])
         .status();
     panic!("pane {shell_pid} survived SIGHUP to atrium {atrium} — orphaned agent");
+}
+
+/// `nohup` does not change that for a session with a terminal (#29): the
+/// window closes, and atrium and its pane are gone. Only a headless session
+/// keeps an inherited ignored `SIGHUP`.
+#[cfg(unix)]
+#[test]
+fn closing_the_terminal_ends_an_attached_session_started_with_sighup_ignored() {
+    let script = format!("trap '' HUP; exec '{}' sh -i", env!("CARGO_BIN_EXE_atrium"));
+    let mut p = pty::Pty::spawn("sh", &["-c", &script], 24, 80).unwrap();
+    let shell_pid = hosted_shell_pid(&mut p);
+    let atrium = p.pid();
+    assert_eq!(parent_of(shell_pid), Some(atrium));
+
+    // The window closes: the master goes, and nothing else is signalled.
+    drop(p);
+
+    // Not `kill -0`: atrium is this test's child, so it lingers as a zombie.
+    let running = |pid: u32| {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running(atrium) || running(shell_pid) {
+        if Instant::now() >= deadline {
+            for pid in [atrium, shell_pid] {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+            panic!("atrium {atrium} or pane {shell_pid} outlived its terminal");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// **Closing a full-screen overlay must repaint the pane** (F10).

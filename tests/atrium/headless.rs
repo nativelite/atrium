@@ -434,6 +434,84 @@ fn sigterm_ends_a_headless_fleet_through_the_teardown() {
     assert!(lab.stdout().is_empty());
 }
 
+/// Start a headless fleet with `SIGHUP` ignored (as `nohup` leaves it) or at
+/// its default, whatever the test run itself inherited. The session, and the
+/// pid of the program in pane `one`.
+#[cfg(unix)]
+fn start_with_sighup(tag: &str, ignored: bool) -> (Lab, u32, i32) {
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    const SIGHUP: i32 = 1;
+    let mut lab = Lab::new(tag, r#""allow_ctl": true,"#);
+    let mut cmd = lab.command(&["fleet", "up", "test", "--headless"]);
+    let handler = usize::from(ignored); // SIG_IGN is 1, SIG_DFL 0.
+                                        // SAFETY: `signal` is async-signal-safe; it runs in the forked child.
+    unsafe {
+        cmd.pre_exec(move || {
+            signal(SIGHUP, handler);
+            Ok(())
+        });
+    }
+    let pid = lab.start(cmd);
+    list_until(&mut lab, pid, "both panes", |r| {
+        has_role(r, "one") && has_role(r, "two")
+    });
+    let path = lab.dir.join("up-one");
+    let end = Instant::now() + Duration::from_secs(20);
+    let pane = loop {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Ok(pane) = text.trim().parse::<i32>() {
+            break pane;
+        }
+        assert!(Instant::now() < end, "pane one holds no pid: {text:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (lab, pid, pane)
+}
+
+#[cfg(unix)]
+fn hang_up(pid: i32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGHUP: i32 = 1;
+    // SAFETY: a signal to a process this test started.
+    assert_eq!(unsafe { kill(pid, SIGHUP) }, 0);
+}
+
+/// Under `nohup` a headless session outlives a `SIGHUP`. Its panes do not
+/// inherit the ignored signal: one that is hung up still ends.
+#[cfg(unix)]
+#[test]
+fn a_sighup_ignored_at_start_does_not_end_a_headless_fleet() {
+    let (mut lab, pid, pane) = start_with_sighup("nohup", true);
+    hang_up(pid as i32);
+    // Long enough for the event loop to have seen it and torn down.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(lab.running(), "SIGHUP ended it; stderr: {}", lab.stderr());
+    let (ok, reply) = ctl(pid, &["list"]);
+    assert!(ok && has_role(&reply, "one"), "{reply}");
+
+    hang_up(pane);
+    list_until(&mut lab, pid, "pane one gone", |r| {
+        !has_role(r, "one") && has_role(r, "two")
+    });
+    lab.touch("stop-two");
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+}
+
+/// And without `nohup` a `SIGHUP` still ends it through the teardown.
+#[cfg(unix)]
+#[test]
+fn sighup_ends_a_headless_fleet_through_the_teardown() {
+    let (mut lab, pid, _) = start_with_sighup("hup", false);
+    hang_up(pid as i32);
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+    assert!(endpoint_gone(pid), "the ctl socket file was left behind");
+}
+
 /// Ctrl+Break in a headless session's console ends it through the teardown
 /// rather than where it stands: a success exit (the default handler's is
 /// `STATUS_CONTROL_C_EXIT`), both panes' programs gone, the endpoint gone.
