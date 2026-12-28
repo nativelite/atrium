@@ -181,7 +181,7 @@ pub const FLEET: &str = "\
 usage: atrium fleet <command> [args]    saved rosters of agents (atrium.fleet.json)
 
   up <name> [--allow-ctl] [--trust [<policy>]] [--skip-permissions] [--max-depth <N>]
-            [--operator-token-file <path>]
+            [--operator-token-file <path>] [--ctl-socket <path>]
                                     bring the fleet up; the flags are the session flags
   up <name> --headless [--size <rows>x<cols>] [session flags]
                                     the same with no terminal: nothing is read from stdin or
@@ -283,7 +283,8 @@ usage: atrium recover [--list | --snapshot <path>] [session flags]   restore the
   --snapshot <path>     restore a specific snapshot file
 
 session flags (--trust, --skip-permissions, --allow-ctl, --max-depth) override what the
-snapshot recorded; --operator-token-file <path> is read anew, never from the snapshot.
+snapshot recorded; --operator-token-file <path> is read anew, never from the snapshot, and
+--ctl-socket <path> says where the resumed session's control plane listens.
 A launch in a project whose last session crashed offers this itself.
 See docs/session-recovery.md.
 ";

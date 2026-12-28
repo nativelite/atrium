@@ -122,6 +122,33 @@ fn the_hosted_programs_own_socket_flag_is_never_eaten() {
 }
 
 #[test]
+fn a_family_takes_the_socket_flag_from_anywhere_among_its_own() {
+    let raw = if cfg!(windows) { "s" } else { "/tmp/s" };
+    let want = normalize_socket(raw, cfg!(windows)).unwrap();
+    let assigned = format!("--ctl-socket={raw}");
+    for given in [
+        &["--headless", "--size", "20x80", "--ctl-socket", raw][..],
+        &["--list", &assigned, "--headless", "--size", "20x80"],
+    ] {
+        let (found, left) = take_own_socket_flag(&args(given)).unwrap();
+        assert_eq!(found.as_deref(), Some(want.as_str()), "{given:?}");
+        assert!(!left.iter().any(|a| a.contains("ctl-socket") || a == raw));
+        assert_eq!(
+            left.len(),
+            given.len() - if left[0] == "--list" { 1 } else { 2 }
+        );
+    }
+    // Another flag's value is that flag's, whatever it looks like.
+    let given = args(&["--snapshot", "--ctl-socket"]);
+    let (found, left) = take_own_socket_flag(&given).unwrap();
+    assert_eq!((found, left), (None, given));
+    let twice = take_own_socket_flag(&args(&["--list", &assigned, "--ctl-socket", raw]));
+    assert!(twice.unwrap_err().contains("twice"));
+    let bare = take_own_socket_flag(&args(&["--headless", "--ctl-socket"]));
+    assert!(bare.unwrap_err().contains("needs a path"));
+}
+
+#[test]
 fn a_bad_socket_flag_is_a_startup_error() {
     let raw = if cfg!(windows) { "s" } else { "/tmp/s" };
     let twice = take_socket_flag(&args(&["--ctl-socket", raw, "--ctl-socket", raw]));

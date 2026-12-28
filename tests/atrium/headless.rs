@@ -317,6 +317,29 @@ fn a_headless_fleet_runs_with_no_terminal_and_ends_on_its_last_panes_exit() {
     assert!(endpoint_gone(pid), "the ctl endpoint outlived its session");
 }
 
+/// `--ctl-socket` after the fleet's name binds the session's control plane
+/// there, among `fleet up`'s own flags.
+#[cfg(unix)]
+#[test]
+fn fleet_up_binds_the_ctl_socket_named_after_the_fleet() {
+    let mut lab = Lab::new("socket", r#""allow_ctl": true,"#);
+    // In `/tmp`: a socket address has to stay short.
+    let socket = format!("/tmp/atrium-fleet-sock-{}.sock", std::process::id());
+    let cmd = lab.command(&["fleet", "up", "test", "--ctl-socket", &socket, "--headless"]);
+    lab.start(cmd);
+    assert!(
+        wait_for_file(std::path::Path::new(&socket), 20),
+        "nothing bound at {socket}; stderr: {}",
+        lab.stderr()
+    );
+    for name in ["up-one", "up-two"] {
+        assert!(wait_for_file(&lab.dir.join(name), 20), "{name} never ran");
+    }
+    lab.touch("stop-one");
+    lab.touch("stop-two");
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+}
+
 /// With nobody to reach it, a headless session is refused before anything
 /// starts: the reason on stderr, a failure exit, and no pane ever ran.
 #[test]
