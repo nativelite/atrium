@@ -378,6 +378,7 @@ pub(crate) fn spawn_hold_pane(id: usize, rows: u16, cols: u16) -> std::io::Resul
         depth: 0,
         // A placeholder creates nothing; it could not ask anyway.
         can_spawn: false,
+        shared: false,
         painted: false,
         mouse_wanted: false,
         paste_wanted: false,
@@ -687,6 +688,7 @@ fn spawn_pane_as(
         parent: None,
         depth: 0,
         can_spawn: true,
+        shared: false,
         painted: false,
         mouse_wanted: false,
         paste_wanted: false,

@@ -784,6 +784,7 @@ fn resume_session(
                 // right to create teammates that its roster had withheld, and
                 // restarted the `--max-depth` guard at zero for deep workers.
                 pane.can_spawn = record.can_spawn;
+                pane.shared = record.shared;
                 pane.depth = record.depth;
                 panes.push(pane);
             }
@@ -969,7 +970,8 @@ pub(crate) fn strip_session_args(argv: &[String]) -> Vec<String> {
         let a = &argv[i];
         let head = a.split('=').next().unwrap_or(a);
         match head {
-            "--continue" | "-c" if i > 0 => i += 1,
+            // Left in, `--fork-session` would fork again, not resume.
+            "--continue" | "-c" | "--fork-session" if i > 0 => i += 1,
             "--resume" | "-r" | "--session-id" if i > 0 => {
                 i += if !a.contains('=') && i + 1 < argv.len() {
                     2

@@ -172,6 +172,7 @@ Each agent needs a **`name`** and a **`cmd`** (command plus args). Everything el
 | `model` | `--model` | The model to run. |
 | `effort` | `--effort` | The reasoning effort (codex: `-c model_reasoning_effort`). |
 | `can_spawn` | `ctl spawn` capability | May this agent create teammates? **Defaults to `false`.** |
+| `shared` | system prompt | A session other panes will be forked from (`ctl spawn --fork-of`): its system prompt names no pane, role or worktree, and tells it to read but not edit. Defaults to `false`. See [warm forks](control-plane.md#warm-forks-start-workers-from-one-that-has-read-the-code). |
 | `trust` | `--trust` for this pane | Overrides the fleet-level `trust` for this one agent, capped at the fleet/session ceiling (a per-agent posture can de-escalate, never elevate). See [trust and security](trust-and-security.md). |
 | `worktree` | worktree group | The worktree group this agent joins. Agents sharing a name co-develop one worktree and branch; distinct names are isolated. See [worktrees](worktrees.md). |
 | `kickoff` | first prompt | An opening message submitted to the agent once it is up (distinct from `prompt`, which is appended to its system prompt) — the initiative that starts it working. |

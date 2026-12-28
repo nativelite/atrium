@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod ask_panel;
 mod config_cli;
+mod cost_cli;
 mod ctl_server;
 mod fleet_cli;
 mod loop_phases;
@@ -54,6 +55,7 @@ mod tiled;
 mod ui;
 mod window;
 pub(crate) use config_cli::*;
+pub(crate) use cost_cli::*;
 mod mod_cli;
 pub(crate) use ctl_server::*;
 pub(crate) use fleet_cli::*;
@@ -402,7 +404,7 @@ mod nested_cap_tests {
 fn offers_mod(args: &[String]) -> bool {
     let wants_help = |rest: &[String]| rest.iter().any(|a| atrium::help::wants(a));
     match args.first().map(String::as_str) {
-        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "reap") => false,
+        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "cost" | "reap") => false,
         Some("recover") => !wants_help(&args[1..]) && !args.iter().any(|a| a == "--list"),
         Some("fleet") => {
             args.get(1).map(String::as_str) == Some("up")
@@ -549,6 +551,10 @@ fn launch() -> ExitCode {
             }
         }
         return ExitCode::SUCCESS;
+    }
+    // `atrium cost …` reads transcripts and nothing else: it hosts nothing.
+    if args.first().map(String::as_str) == Some("cost") {
+        return cost_cmd(&args[1..]);
     }
     // `atrium config …`: where the user-global config lives, and a starter
     // file. Before the config is loaded, since `init` is how one comes to exist.

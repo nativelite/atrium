@@ -394,6 +394,27 @@ fn spawning_is_a_declared_capability_defaulting_to_off() {
 }
 
 #[test]
+fn shared_is_off_unless_declared_and_must_be_a_bool() {
+    let f = parse(
+        r#"{ "fleets": { "a": { "agents": [
+                 { "name": "scout", "cmd": ["claude"], "shared": true },
+                 { "name": "worker", "cmd": ["claude"] }
+               ] } } }"#,
+    )
+    .unwrap();
+    let a = f.get("a").unwrap();
+    assert!(a.agents[0].shared);
+    assert!(!a.agents[1].shared);
+    let err = parse(
+        r#"{ "fleets": { "a": { "agents": [
+                 { "name": "scout", "cmd": ["claude"], "shared": "yes" }
+               ] } } }"#,
+    )
+    .unwrap_err();
+    assert!(err.contains("\"shared\""), "{err}");
+}
+
+#[test]
 fn a_fleet_can_declare_the_control_plane() {
     // A coordinating fleet without ctl fails SILENTLY: panes come up, the
     // kickoffs tell them to publish to a bus that does not exist, and nothing

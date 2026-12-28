@@ -1199,3 +1199,51 @@ fn the_probes_answer_an_operator_and_leave_no_row() {
     assert_eq!(err(&v), UNKNOWN_OPERATOR);
     assert_eq!(s(&fx.last(), "by"), "operator:?");
 }
+
+// ---- spawn --fork-of ---------------------------------------------------------
+
+/// Every refusal of a source or a command leaves the session as it was: no
+/// pane, nothing queued, and no worktree.
+#[test]
+fn a_refused_fork_starts_nothing() {
+    let mut fx = Fx::new();
+    let (unbound, lead) = fx.agent_pane("lead", None);
+    pane_by_agent_mut(&mut fx.windows, unbound).unwrap().shared = true;
+    let (_, worker) = fx.agent_pane("worker", Some(AgentId(usize::MAX)));
+    fx.pane("shell", None);
+    let (plain, _) = fx.agent_pane("plain", None);
+    let p = pane_by_agent_mut(&mut fx.windows, plain).unwrap();
+    p.session_id = Some("s-0".to_string());
+    let (bound, _) = fx.agent_pane("bound", None);
+    let p = pane_by_agent_mut(&mut fx.windows, bound).unwrap();
+    p.session_id = Some("s-1".to_string());
+    p.shared = true;
+    let panes = fx.windows.len();
+
+    for (token, target, argv, why) in [
+        (&lead, "nobody", "", "no pane"),
+        (&lead, "shell", "", "not a claude pane"),
+        (&lead, "lead", "", "no known session id"),
+        (&lead, "plain", "", "is not shared"),
+        (&worker, "bound", "", "outside your subtree"),
+        (&lead, "bound", r#""claude","-c""#, "picks the session"),
+        (
+            &lead,
+            "bound",
+            r#""claude","--fork-session""#,
+            "--fork-session",
+        ),
+    ] {
+        let line = format!(
+            r#"{{"token":"{token}","cmd":"spawn","worktree":"fork-refused","fork_of":"{target}","argv":[{argv}]}}"#
+        );
+        let reply = fx.apply(&operators(&[]), &line);
+        assert!(err(&reply).contains(why), "{target}: {reply}");
+    }
+    assert_eq!(fx.windows.len(), panes);
+    assert!(fx.pending.is_empty());
+    let cwd = std::env::current_dir().unwrap();
+    assert!(!atrium::worktree::plan_for(&cwd, "fork-refused")
+        .dir
+        .exists());
+}

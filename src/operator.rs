@@ -710,6 +710,9 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
             if let Some(worktree) = &sp.worktree {
                 word("worktree", worktree)?;
             }
+            if let Some(fork_of) = &sp.fork_of {
+                word("fork_of", fork_of)?;
+            }
             if sp.argv.len() > 64 {
                 return Err("argv has more than 64 arguments".to_string());
             }
@@ -1104,8 +1107,8 @@ pub fn host_startup(args: Vec<String>) -> Result<Vec<String>, String> {
 fn hosts_no_session(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
-            "ctl" | "bridge" | "attach" | "reap" | "config" | "mod" | "--version" | "-V" | "--help"
-            | "-h" | "--stdin-probe",
+            "ctl" | "bridge" | "attach" | "reap" | "config" | "cost" | "mod" | "--version" | "-V"
+            | "--help" | "-h" | "--stdin-probe",
         ) => true,
         Some(a) if a == crate::reap::WATCHDOG_FLAG => true,
         Some("fleet") => args.get(1).map(String::as_str) != Some("up"),

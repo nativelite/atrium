@@ -81,6 +81,9 @@ pub(crate) struct Pane {
     ///
     /// Checked before the depth cap and the trust ceiling, not instead of them.
     pub(crate) can_spawn: bool,
+    /// A session meant to be forked: its mod's system prompt names no pane.
+    /// Set by `ctl spawn --shared` or a fleet agent's `shared`.
+    pub(crate) shared: bool,
     /// True once the pane's process has produced any output. Until then, a
     /// *passthrough* (single/zoomed) pane shows the animated startup splash
     /// instead of a blank screen (the tiled path uses a per-pane blank check in

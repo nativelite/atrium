@@ -1,9 +1,9 @@
 # R&D: warm forks
 
-Status: **stage 1 passed.** Print mode was run on 2026-12-22 for $2.36
-([results](#stage-1-results)), and real atrium panes on 2026-12-23 for $0.35 and,
-with a neutral scout, $0.47 ([results](#atrium-pane-results)). Stage 2 has not been run. Total
-spending cap: **$75**.
+Status: **built, opt-in** (`ctl spawn --fork-of`, `--shared`, `atrium cost`).
+Print mode was tested on 2026-12-22 for $2.36, real panes on 2026-12-23 for
+$0.82, and the [build test](#the-build-test) on 2026-12-28 for $4.60 of a $10
+cap. The $70 stage 2 below was **dropped**: it rebuilt finished work.
 
 ## The question
 
@@ -213,7 +213,49 @@ Limits:
   setting, and must also tell each fork whether it may spawn teammates and which
   files it owns, which the role section normally says.
 
-## Stage 2: does it save money? Cap $70
+## The build test
+
+The test built the feature itself. Three pieces were each built twice from the
+same brief, by a fresh session and by a fork of one scout (59K tokens), and the
+better version of each was kept. Print mode, Claude Code 2.1.358, Sonnet 5.6,
+medium effort, 1-hour cache. The acceptance checks were written and seen to fail
+before any builder ran. All six passed.
+
+| Piece | Fresh | Fork | Kept |
+|---|---|---|---|
+| A. `atrium cost` | $0.50 | $0.38 | fork's |
+| B. `shared` | $0.63 | $0.55 | fork's |
+| C. `--fork-of` | $1.07 | $0.83 | fresh one's |
+| Scout | | $0.27 | |
+| **Total** | **$2.20** | **$2.04** | |
+
+**Forks cost 20% less each, 7% less once the scout is paid for.** The scout was
+repaid after about two forks. With six forks of the same size that would be about
+14%, which is arithmetic, not a measurement. The forks also finished sooner: 519
+seconds of work against 642, plus 30 for the scout.
+
+What this does not show: each piece was built once per arm, and runs of the same
+task vary, so a 7% difference is within what chance could give. The scout was
+larger than the 40K the estimates favour.
+
+Found on the way:
+
+- The acceptance check for `atrium cost` passed while the tool counted real
+  print-mode forks twice: the brief named a marker that only interactive panes
+  write. Fixed with `requestSessionId`; it then matched an independent count of
+  the three forks exactly.
+- Claude Code accepts `--session-id` with `--fork-session`, so forks are bound,
+  tracked and recoverable like any pane.
+
+The finished feature was then run with real panes and no patch ($0.36): four
+forks of a 44K scout, two of which were followed through an edit and a commit.
+Both named themselves correctly and committed only on their own branch.
+
+Left open: a warning when the source is too large, the 5-minute cache, and
+`automode` and `skip`. Next evidence should come from real fleet work, read with
+`atrium cost`.
+
+## Stage 2 (dropped): does it save money? Cap $70
 
 Four real items, all originally built from commit `68af6fe`, with the issue text
 as the brief:
@@ -327,11 +369,10 @@ message ID that is also in the scout's transcript.
   inside the caller's subtree, at or below its trust ceiling, and under the same
   identity.
 
-## Needed before starting
+## Checklist
 
-- [x] Stage 1 approved and run
-- [x] The check with real atrium panes and the mod
-- [x] A scout with a neutral role section, so forks inherit nothing false
-- [ ] Approval of stage 2's $70 cap, and which account it runs on
-- [ ] The sibling crates at versions that build `68af6fe`
-- [ ] The four behaviour checks, tested against both commits
+- [x] Stage 1
+- [x] Real atrium panes with the mod
+- [x] A neutral scout, so forks inherit nothing false
+- [x] Built, and checked with real panes
+- [ ] Compared on real fleet work with `atrium cost`

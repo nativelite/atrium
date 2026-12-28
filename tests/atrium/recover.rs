@@ -157,6 +157,7 @@ fn a_crashed_session_is_offered_on_launch_and_declining_closes_it() {
             worktree: None,
             deny: vec!["git push".to_string()],
             can_spawn: false,
+            shared: false,
             depth: 0,
             parent_pane: None,
             mode: None,

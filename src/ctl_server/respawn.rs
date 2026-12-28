@@ -53,7 +53,7 @@ pub(crate) fn respawn(
     // reported (its status, its answer) belongs to the relaunch.
     cx.mods.forget(id.0);
     // Capture the info we need before mutating the pane.
-    let (pane_slot_id, cmd, identity_name, deny, mode, context_env, place) = {
+    let (pane_slot_id, cmd, identity_name, deny, mode, context_env, place, shared) = {
         let Some(p) = pane_by_agent(windows, id) else {
             return ctl::reply_err("respawn: target pane not found");
         };
@@ -65,6 +65,7 @@ pub(crate) fn respawn(
             p.mode,
             p.context_env.clone(),
             (p.cwd.clone(), p.norms.clone(), p.worktree.clone()),
+            p.shared,
         )
     };
     // Where the new process runs. A named worktree is created (idempotent)
@@ -75,7 +76,8 @@ pub(crate) fn respawn(
         Some(name) => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             match worktree_spawn_params(&cwd, Some(name)) {
-                Ok((c, n)) => (c, n, Some(name.to_string())),
+                // A shared pane's forks would inherit norms naming one worktree.
+                Ok((c, n)) => (c, n.filter(|_| !shared), Some(name.to_string())),
                 Err(e) => return ctl::reply_err(&format!("spawn failed: {e}")),
             }
         }

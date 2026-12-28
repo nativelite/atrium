@@ -955,6 +955,8 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
     let mut mode: Option<TrustMode> = None;
     let mut worktree: Option<String> = None;
     let mut hold = false;
+    let mut shared = false;
+    let mut fork_of: Option<String> = None;
     let mut saw_command = false;
     let mut argv: Vec<String> = Vec::new();
     let mut i = 1;
@@ -962,6 +964,10 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
         match args[i].as_str() {
             "--worktree" => {
                 worktree = Some(value_at(args, i + 1, "--worktree needs a name")?.clone());
+                i += 2;
+            }
+            "--fork-of" => {
+                fork_of = Some(value_at(args, i + 1, "--fork-of needs a pane id or role")?.clone());
                 i += 2;
             }
             "--mode" => {
@@ -1023,6 +1029,10 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
                 hold = true;
                 i += 1;
             }
+            "--shared" => {
+                shared = true;
+                i += 1;
+            }
             "--" => {
                 argv = args[i + 1..].to_vec();
                 saw_command = true;
@@ -1042,10 +1052,12 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
             || identity.is_some()
             || mode.is_some()
             || worktree.is_some()
+            || shared
+            || fork_of.is_some()
         {
             return Err(
-                "--hold is a placeholder: it takes no command, --role, --identity, --mode or \
-                 --worktree"
+                "--hold is a placeholder: it takes no command, --role, --identity, --mode, \
+                 --worktree, --shared or --fork-of"
                     .to_string(),
             );
         }
@@ -1064,6 +1076,12 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
     }
     if let Some(w) = worktree {
         pairs.push(("worktree", Value::String(w)));
+    }
+    if shared {
+        pairs.push(("shared", Value::Bool(true)));
+    }
+    if let Some(t) = fork_of {
+        pairs.push(("fork_of", Value::String(t)));
     }
     pairs.push(("window", Value::Bool(new_window)));
     if !focus {

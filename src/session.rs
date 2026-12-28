@@ -54,6 +54,9 @@ pub struct PaneRecord {
     /// that re-spawns at the spawn-path default hands it to panes that never had
     /// it.
     pub can_spawn: bool,
+    /// A pane meant to be forked, whose system prompt names no pane. Absent in
+    /// an older snapshot, which reads as false.
+    pub shared: bool,
     /// Depth in the ctl spawn tree (0 for a root pane). Restored so the
     /// `--max-depth` recursion guard resumes where it left off instead of
     /// counting from zero again.
@@ -179,6 +182,7 @@ pub struct PaneCapture {
     pub worktree: Option<String>,
     pub deny: Vec<String>,
     pub can_spawn: bool,
+    pub shared: bool,
     pub depth: usize,
     pub parent_pane: Option<usize>,
     pub mode: Option<crate::ctl::TrustMode>,
@@ -220,6 +224,7 @@ pub fn capture(
                 worktree: p.worktree,
                 deny: p.deny,
                 can_spawn: p.can_spawn,
+                shared: p.shared,
                 depth: p.depth,
                 parent_pane: p.parent_pane,
                 mode: p.mode,
@@ -283,6 +288,7 @@ fn pane_to_json(p: &PaneRecord) -> Value {
         ("worktree".to_string(), opt_str(p.worktree.as_deref())),
         ("deny".to_string(), str_array(&p.deny)),
         ("can_spawn".to_string(), Value::Bool(p.can_spawn)),
+        ("shared".to_string(), Value::Bool(p.shared)),
         ("depth".to_string(), num(p.depth)),
         ("parent_pane".to_string(), opt_num(p.parent_pane)),
         (
@@ -530,6 +536,7 @@ fn pane_from_json(v: &Value) -> Option<PaneRecord> {
         worktree,
         deny: deny_list(get(o, "deny"))?,
         can_spawn,
+        shared: bool_or(get(o, "shared"), false),
         depth: usize_or(get(o, "depth"), 0),
         parent_pane: opt_usize(get(o, "parent_pane")),
         mode: pane_mode_of(get(o, "mode")),
@@ -743,6 +750,7 @@ mod tests {
             worktree: None,
             deny: Vec::new(),
             can_spawn: true,
+            shared: false,
             depth: 0,
             parent_pane: None,
             mode: None,
@@ -783,6 +791,7 @@ mod tests {
                 worktree: Some("/proj/.atrium-worktrees/lead".to_string()),
                 deny: vec!["git push".to_string()],
                 can_spawn: true,
+                shared: true,
                 depth: 0,
                 parent_pane: None,
                 mode: Some(crate::ctl::TrustMode::Auto),
@@ -800,6 +809,7 @@ mod tests {
                 worktree: None,
                 deny: Vec::new(),
                 can_spawn: true,
+                shared: false,
                 depth: 0,
                 parent_pane: None,
                 mode: None,
@@ -817,6 +827,7 @@ mod tests {
                 worktree: None,
                 deny: vec!["cargo test --workspace".to_string()],
                 can_spawn: false,
+                shared: false,
                 depth: 1,
                 parent_pane: Some(0),
                 mode: Some(crate::ctl::TrustMode::Edits),
@@ -834,6 +845,7 @@ mod tests {
                 worktree: Some("/proj/.atrium-worktrees/dev_2".to_string()),
                 deny: Vec::new(),
                 can_spawn: false,
+                shared: false,
                 depth: 2,
                 parent_pane: Some(2),
                 mode: None,
@@ -916,6 +928,27 @@ mod tests {
         std::fs::write(&path, b"{\"version\":1,\"oops\":true}").expect("test setup write");
         let result = load(&path);
         assert!(result.is_err(), "wrong schema must return Err");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_shared_pane_round_trips_and_an_older_snapshot_reads_as_not_shared() {
+        let (ids, focus, panes) = sample_panes();
+        let snap = capture(ids, focus, panes, Some(sample_policy()));
+        let path =
+            std::env::temp_dir().join(format!("atrium_session_shared_{}.json", std::process::id()));
+        save(&path, &snap).expect("save must succeed");
+        let loaded = load(&path).expect("load must succeed");
+        assert!(loaded.panes[0].shared);
+        assert!(!loaded.panes[1].shared);
+
+        // What an atrium without the key wrote.
+        let text = std::fs::read_to_string(&path).expect("read back");
+        let older = text.replace("\"shared\"", "\"unknown_key\"");
+        assert_ne!(older, text);
+        std::fs::write(&path, older).expect("test setup write");
+        let loaded = load(&path).expect("an older snapshot still loads");
+        assert!(loaded.panes.iter().all(|p| !p.shared));
         let _ = std::fs::remove_file(&path);
     }
 

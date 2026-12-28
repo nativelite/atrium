@@ -42,6 +42,7 @@ families:  atrium fleet --help     saved rosters: up, init, ls, clean
            atrium bridge --help    carry bus topics between sessions (line-JSON on stdio)
            atrium attach --help    a terminal on a fleet started --headless --attachable
            atrium config --help    the user-global config.json
+           atrium cost --help      what claude sessions spent, from their transcripts
            atrium mod --help       the plugin a claude pane loads: install, status
            atrium recover --help   restore this project's last session
            atrium reap             clean up orphaned pane groups, then exit
@@ -124,7 +125,11 @@ usage: atrium ctl <command> [args]    the control plane, run from inside a pane
 teammates:
   spawn [--role R] [--identity X] [--here | --window] [--mode M] [--worktree W] -- <cmd...>
                                   create a teammate: beside you (--here) or in its own window
+        --fork-of <pane>          start it on a copy of that claude pane's conversation (id or
+                                  role); atrium adds --resume and --fork-session, and tells it
+                                  who it is before anything else
         --no-focus                keep the keyboard where it is (the teammate opens unfocused)
+        --shared                  a session to fork from: its system prompt names no pane
         --beside <pane>           with --here: tile next to that pane (an id in your window)
         --size <N%|N>             with --here: the new pane takes N% of the anchor, or N cells
                                   (--window, default); --mode plan|accept|automode|skip, capped at
@@ -197,6 +202,17 @@ usage: atrium fleet <command> [args]    saved rosters of agents (atrium.fleet.js
 
 The fleet file is looked for in the current directory and its parents, then in the
 user-global fleet.json (atrium config path shows where). See docs/fleets.md.
+";
+
+/// `atrium cost --help`.
+pub const COST: &str = "\
+usage: atrium cost <file>... [--json]    what claude sessions spent, from their transcripts
+
+  <file>    a claude transcript (JSONL); one row each, and a total row for more than one
+  --json    print one object: sessions (in argument order) and total_usd
+
+Needs no running session. Responses a forked session copied from its parent are counted as
+inherited and left out of every total. A model with no known price makes usd unknown (null).
 ";
 
 /// `atrium config --help`.
@@ -391,6 +407,7 @@ mod tests {
                 ],
             ),
             (CONFIG, &["path", "init", "--at"]),
+            (COST, &["--json"]),
             (
                 RECOVER,
                 &[
@@ -431,6 +448,7 @@ mod tests {
             "fleet",
             "ctl",
             "config",
+            "cost",
             "recover",
             "reap",
         ] {
@@ -448,6 +466,7 @@ mod tests {
             CTL.to_string(),
             FLEET.to_string(),
             CONFIG.to_string(),
+            COST.to_string(),
             RECOVER.to_string(),
             REAP.to_string(),
         ] {

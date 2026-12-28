@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Warm forks (opt-in).** `atrium ctl spawn --fork-of <pane>` starts a claude
+  worker on a copy of another pane's conversation, so code that pane has read
+  is served from the prompt cache. The source must be started with `--shared`
+  (or `"shared": true` in the fleet file), which keeps its pane, role and
+  worktree out of the system prompt its forks inherit. atrium sends the fork
+  its identity before anything else, and stops it if it cannot.
+- **`atrium cost <transcript>… [--json]`**: tokens, the share read from cache,
+  and dollars per claude session. Responses a fork copied from its source are
+  counted apart, never twice.
+
 ## [0.49.1] - 2026-12-07
 
 The trust-ceiling change decided for 0.49.0 missed that publish (0.49.0 on

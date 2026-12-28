@@ -93,6 +93,18 @@ fn jstr(v: &str) -> String {
     Value::String(v.to_string()).to_string()
 }
 
+#[test]
+fn whoami_says_whether_the_pane_is_shared() {
+    let mut fx = Fx::new();
+    let (id, token) = fx.agent_pane("scout", None);
+    let body = as_pane(&token, r#""cmd":"whoami""#);
+    let v = fx.apply(&operators(&[]), &body);
+    assert_eq!(v.get("shared"), Some(&Value::Bool(false)), "{v}");
+    pane_by_agent_mut(&mut fx.windows, id).unwrap().shared = true;
+    let v = fx.apply(&operators(&[]), &body);
+    assert_eq!(v.get("shared"), Some(&Value::Bool(true)), "{v}");
+}
+
 const HOLD: &str = r#""cmd":"spawn","hold":true,"window":false,"focus":false"#;
 
 /// A placeholder for the pane holding `token`; its id.

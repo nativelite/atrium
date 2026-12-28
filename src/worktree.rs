@@ -261,6 +261,11 @@ pub fn worktree_norms(name: &str, branch: &str) -> String {
         .replace("{branch}", branch)
 }
 
+/// The branch checked out in `dir`.
+pub fn branch_of(dir: &Path) -> Result<String, String> {
+    git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
 /// Clear git's records of worktrees whose directories have vanished (a crashed
 /// agent, a hand-deleted dir). Safe to call on every launch.
 pub fn prune(cwd: &Path) -> Result<(), String> {

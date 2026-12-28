@@ -28,6 +28,7 @@ pub mod claude_teams;
 pub mod codex_hooks;
 pub mod config;
 pub mod context;
+pub mod cost;
 pub mod ctl;
 pub mod deliver;
 pub mod events;

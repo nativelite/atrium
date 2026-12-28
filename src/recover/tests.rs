@@ -15,6 +15,7 @@ fn pane_record(argv: Vec<String>, session_id: Option<String>) -> atrium::session
         worktree: None,
         deny: Vec::new(),
         can_spawn: true,
+        shared: false,
         depth: 0,
         parent_pane: None,
         mode: None,

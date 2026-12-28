@@ -193,6 +193,9 @@ pub struct Agent {
     /// composes with the existing checks instead of replacing them: an agent with
     /// `can_spawn` still cannot exceed the trust ceiling or the depth cap.
     pub can_spawn: Option<bool>,
+    /// A session meant to be forked: its system prompt names no pane. Default
+    /// false.
+    pub shared: bool,
     /// Per-agent trust posture (`"plan"` / `"accept"` / `"automode"` / `"skip"`),
     /// overriding the fleet/session posture for THIS agent only. The reason it
     /// exists is mixed-model fleets: `automode` is gated per model on Anthropic's
@@ -651,6 +654,12 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
             })?),
             None => None,
         };
+    let shared = match get("shared") {
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("fleet agent {name:?}: \"shared\" must be true or false"))?,
+        None => false,
+    };
     let kickoff = str_field("kickoff")?;
     let worktree = str_field("worktree")?;
     let trust = str_field("trust")?;
@@ -697,6 +706,7 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
         model,
         effort,
         can_spawn,
+        shared,
         trust,
         worktree,
         kickoff,

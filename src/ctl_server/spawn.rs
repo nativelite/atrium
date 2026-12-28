@@ -5,6 +5,8 @@ use super::panes::{ctl_candidates, effective_mode, is_claude_pane, pane_by_agent
 use crate::*;
 use atrium::ctl;
 
+mod fork;
+
 /// Resolve an optional ad-hoc worktree name into `(cwd, norms)` for a ctl spawn.
 ///
 /// When `wt_name` is `Some`, creates the worktree (idempotent) and returns its
@@ -39,6 +41,8 @@ fn worker_worktree(
 ) -> Result<(Option<String>, Option<String>), atrium::ctl::Reply> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     worktree_spawn_params(&cwd, sp.worktree.as_deref())
+        // The norms name one worktree, and a shared session's forks inherit them.
+        .map(|(dir, norms)| (dir, norms.filter(|_| !sp.shared)))
         .map_err(|e| atrium::ctl::reply_err(&format!("spawn failed: {e}")))
 }
 
@@ -55,6 +59,7 @@ fn adopt_worker(
     pane.parent = caller;
     pane.depth = new_depth;
     pane.worktree = sp.worktree.clone();
+    pane.shared = sp.shared;
     // The one place the mark is set: a hold spawn's pane, owned by `caller`.
     pane.placeholder = sp.hold;
     pane.held_for = caller.filter(|_| sp.hold);
@@ -436,6 +441,7 @@ pub(crate) fn spawn(
     mut sp: atrium::ctl::SpawnReq,
     caller: Option<AgentId>,
     privileged: bool,
+    operator: Option<&str>,
     cx: &mut CtlSession<'_>,
 ) -> atrium::ctl::Reply {
     // A placeholder is its own request with its own guard: it names no
@@ -479,6 +485,19 @@ pub(crate) fn spawn(
                      pane lives (kill it, wait for it to exit, or pick another name)"
             ));
         }
+    }
+    // `--fork-of`: the source is settled before anything is started or
+    // created. Its command is claude, so no command means claude here, not
+    // the caller's own kind.
+    let source = match sp.fork_of.as_deref() {
+        None => None,
+        Some(target) => match fork::source(windows, target, caller, privileged) {
+            Ok(source) => Some(source),
+            Err(reply) => return reply,
+        },
+    };
+    if source.is_some() && sp.argv.is_empty() {
+        sp.argv = vec!["claude".to_string()];
     }
     // atrium owns the permission posture. Two layers, both surfaced (never
     // silent) in the reply `note`:
@@ -551,6 +570,13 @@ pub(crate) fn spawn(
             stripped.join(", ")
         ));
     }
+    let fork_args = match &source {
+        None => Vec::new(),
+        Some(source) => match fork::added_args(&sp.argv, source) {
+            Ok(args) => args,
+            Err(why) => return ctl::reply_err(&why),
+        },
+    };
     let policy = trust_mode();
     let (effective, cap_note) = effective_mode(sp.mode, policy);
     if let Some(n) = cap_note {
@@ -606,10 +632,20 @@ pub(crate) fn spawn(
             Err(why) => return ctl::reply_err(&why),
         }
     }
-    if sp.new_window {
+    sp.argv.extend(fork_args);
+    let reply = if sp.new_window {
         spawn_worker_window(cx, &sp, caller, new_depth, effective, note)
     } else {
         spawn_worker_here(cx, &sp, caller, new_depth, effective, note)
+    };
+    match reply {
+        ctl::Reply::Spawned { pane, .. } if source.is_some() => {
+            match fork::introduce(cx, pane, caller, operator) {
+                Ok(()) => reply,
+                Err(why) => ctl::reply_err(&format!("spawn failed: {why}")),
+            }
+        }
+        other => other,
     }
 }
 

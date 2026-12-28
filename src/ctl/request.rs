@@ -270,10 +270,15 @@ impl Cmd {
                     .first()
                     .map(|a| crate::bind::command_stem(a))
                     .unwrap_or_default();
+                let fork = sp
+                    .fork_of
+                    .as_deref()
+                    .map(|t| format!(" fork_of={}", f(t)))
+                    .unwrap_or_default();
                 (
                     "spawn",
                     format!(
-                        "role={} argv={} identity={}",
+                        "role={} argv={} identity={}{fork}",
                         f(sp.role.as_deref().unwrap_or("-")),
                         f(&stem),
                         f(sp.identity.as_deref().unwrap_or("-"))
@@ -640,6 +645,13 @@ pub struct SpawnReq {
     /// request carries no `argv`, role, identity, mode or worktree (each is
     /// a parse error with it), so it cannot be used to start anything else.
     pub hold: bool,
+    /// `--shared`: a pane meant to be forked. Its system prompt names no pane,
+    /// since a fork inherits it. Off by default, and refused with `hold`.
+    pub shared: bool,
+    /// `--fork-of <pane id or role>`: start the new claude pane on a copy of
+    /// that pane's session. The server checks the source and adds the
+    /// `--resume <id> --fork-session` itself.
+    pub fork_of: Option<String>,
 }
 
 /// The size a `spawn --here --size` asks for the **new** pane, as tmux's
@@ -715,6 +727,11 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("hold must be true or false".to_string()),
             };
+            let shared = match v.get("shared") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("shared must be true or false".to_string()),
+            };
             let argv = match v.get("argv").and_then(Value::as_array) {
                 Some(items) => items
                     .iter()
@@ -724,11 +741,18 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 None if hold && v.get("argv").is_none() => Vec::new(),
                 None => return Err("spawn needs an argv array".to_string()),
             };
+            // Present but not a string is an error, never an absence: a
+            // spawn that asked for a fork must not start a fresh agent.
+            let fork_of = match v.get("fork_of") {
+                None => None,
+                Some(Value::String(t)) => Some(t.clone()),
+                Some(_) => return Err("fork_of must be a string".to_string()),
+            };
             if hold {
                 // A placeholder is atrium's own program, beside the caller.
                 // Anything that would make it something else is refused,
                 // not ignored.
-                let extra = ["role", "identity", "mode", "worktree"]
+                let extra = ["role", "identity", "mode", "worktree", "shared", "fork_of"]
                     .into_iter()
                     .find(|k| v.get(k).is_some());
                 if !argv.is_empty() || extra.is_some() {
@@ -792,6 +816,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 hold,
+                shared,
+                fork_of,
             })
         }
         Some("list") => Cmd::List,

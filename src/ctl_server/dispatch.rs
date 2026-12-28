@@ -380,7 +380,7 @@ fn dispatch_operator(
         may_send: op.verbs().iter().any(|v| v == "send"),
     };
     match cmd {
-        Cmd::Spawn(sp) => spawn(sp, None, false, cx),
+        Cmd::Spawn(sp) => spawn(sp, None, false, Some(label), cx),
         Cmd::Send(sr) => match not_an_agent(cx.windows, &sr.target) {
             Some(refusal) => refusal,
             None => send_under(sr, None, true, Some(label), trust_mode(), cx),
@@ -579,7 +579,7 @@ pub(crate) fn dispatch_ctl(
         Cmd::Command(c) => command(c, caller, privileged, None, &ctl::session_commands(), cx),
         Cmd::Spawn(sp) => match reserved_role(&sp) {
             Some(refusal) => refusal,
-            None => spawn(sp, caller, privileged, cx),
+            None => spawn(sp, caller, privileged, None, cx),
         },
         Cmd::Kill(kr) => kill(kr, caller, privileged, cx),
         Cmd::Respawn(rr) => respawn(rr, caller, privileged, cx),
@@ -1357,6 +1357,7 @@ fn whoami(caller: Option<AgentId>, cx: &CtlSession<'_>) -> ctl::Reply {
         ("worktree".to_string(), opt(p.worktree.as_deref())),
         ("cwd".to_string(), opt(p.cwd.as_deref())),
         ("can_spawn".to_string(), Value::Bool(p.can_spawn)),
+        ("shared".to_string(), Value::Bool(p.shared)),
         (
             "deny".to_string(),
             Value::Array(p.deny.iter().map(|d| s(d)).collect()),

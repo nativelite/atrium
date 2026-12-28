@@ -483,6 +483,7 @@ environment or in Claude Code's settings. Set Claude Code's
 | `atrium attach --operator-token-file <file> [<pid>]` | open this terminal on a fleet started `--headless --attachable`; `Ctrl+A d` detaches ([attaching](docs/control-plane.md#attaching-a-terminal-atrium-attach)) |
 | `atrium bridge --session <id> --operator-token-file <file> [--topics …]` | carry chosen bus topics between sessions as line-JSON on stdin/stdout, for an adapter that owns the transport ([bridging](docs/control-plane.md#bridging-sessions-atrium-bridge)) |
 | `atrium mod install [--at <dir>]` / `off` / `status` | say yes to the mod: write the Claude Code plugin built into atrium to its folder, so claude panes report their status for certain (the first start offers this once) / say no / what is installed, and the answer that is kept |
+| `atrium cost <transcript>… [--json]` | what claude sessions spent, from their transcripts: tokens, the share read from cache, dollars ([warm forks](docs/control-plane.md#warm-forks-start-workers-from-one-that-has-read-the-code)) |
 | `atrium config path` / `init [--at <path>]` | where the user-global config is read from / write a starter there (asks for the location on a first run; see [Config](#config)) |
 | `atrium recover [--list \| --snapshot <path>]` | restore this project's last session — also offered automatically when a launch finds one that crashed ([session recovery](docs/session-recovery.md)) |
 | `atrium reap` / `--reap-orphans` | clean up orphaned pane groups ([reaping](docs/reaping.md)) |
