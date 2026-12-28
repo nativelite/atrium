@@ -352,6 +352,22 @@ pub(super) fn banner_lines(launch: &FleetLaunch, facts: &BannerFacts) -> Vec<Str
             ));
         }
     }
+    // What it may spend, and what is outside the count.
+    if let Some(line) = fleet.budget().describe() {
+        out.push(format!("atrium fleet: {line}"));
+        let codex: Vec<String> = fleet
+            .agents
+            .iter()
+            .filter(|a| is_codex_agent(a))
+            .map(|a| fsan(&a.name))
+            .collect();
+        if !codex.is_empty() {
+            warnings.push(format!(
+                "the budget counts claude agents only — not what {} spends",
+                codex.join(", ")
+            ));
+        }
+    }
     // The slash commands `ctl command` may deliver: each one is a grant to
     // every pane that can reach another, so the person approving sees the list.
     if let Some(line) = commands_line(fleet) {

@@ -290,6 +290,11 @@ pub(crate) const MAX_PENDING_WAKES_PER_TARGET: usize = 8;
 /// as a pointer to the feed.
 const WAKE_COALESCE_CHARS: usize = 4096;
 
+/// Queue atrium's own words for a pane.
+pub(crate) fn tell(pending: &mut Vec<PendingSend>, target: AgentId, text: String) {
+    queue_send(pending, target, text, SendOrigin::Ctl, SentBy::default());
+}
+
 /// Queue `text` for `target` unless that target already holds its origin's cap
 /// of undelivered entries ([`MAX_PENDING_PER_TARGET`] sends,
 /// [`MAX_PENDING_WAKES_PER_TARGET`] wakes). Returns whether it was queued.
@@ -544,6 +549,10 @@ fn flush_one(
         // Not started. Another entry for this pane is in flight, or was
         // submitted a moment ago: wait behind it.
         if in_flight.contains(&ps.target) || entered.contains(&ps.target) {
+            return Step::Keep;
+        }
+        // Paused by the budget: it waits until the limit is raised.
+        if mods.budget.held(ps.target.0) {
             return Step::Keep;
         }
         // A pane whose mod takes its own deliveries (`ctl inbox`) is never

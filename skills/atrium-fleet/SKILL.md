@@ -103,6 +103,8 @@ compatible), and an empty `agents` list is rejected.
 | `subagents` | `"panes"`\|`"native"`\|`"deny"` | how a claude pane's subagents run: `panes` (default) = visible panes beside the caller, `native` = the engine's own (invisible), `deny` = refused. Needs the mod |
 | `subagents_keep` | bool | `true` leaves a subagent pane open after its answer was collected (default: closed) |
 | `respawn_at` | 1..100 | context-window fill, in percent, at which a claude pane at its prompt gets one `decision_needed` to its parent ("checkpoint and respawn it?"). Never respawns by itself. Needs the mod |
+| `budget_usd` | number > 0 | what the whole fleet may spend, in dollars; off unless set. A decision at 80%; at 100% no new agents start. Only the human raises it (`Ctrl+A :` then `budget 60`). Claude agents only |
+| `budget_stop_after_min` | whole number | with a budget: minutes after a limit is reached until agents are paused (told to save their work first, never killed). Absent = running agents go on |
 | `captions` | bool | `true` lets the mod spend a small `haiku` call on each pane's six-word caption, from the model's own words; that text leaves the pane for the call, so it defaults `false`. The tool-call caption (`running cargo test`) is free and always on. `fleet init` templates carry `"captions": false` to flip |
 | `claude_aliases` | array of strings | other commands that *are* claude (`["claude2"]`, a second account's shim), so their panes get every claude rule. For a second account prefer `claude_aliases` in `config.json` with its `config_dir` |
 | `codex` | object | what the fleet's codex panes may do beyond their posture, workers spawned later included: `approval`, `git`, `read_only`, `network`, `domains`, `deny_domains`, `local`, `unix_sockets`, `raw`. See [codex permissions](#codex-permissions-the-codex-block) (atrium 0.41.0 and newer) |
@@ -123,6 +125,7 @@ compatible), and an empty `agents` list is rejected.
 | `prompt` | string | system-prompt suffix → `--append-system-prompt` (behavior, not permissions). The home for the agent's **role, owned files and limits** (see instruction layers). atrium folds it into one block with its own worktree/ctl text; **atrium 0.32.0 and earlier dropped it** whenever `allow_ctl` or a worktree was set, so on those versions put the role in the kickoff |
 | `identity` | string | per-agent credential, overrides the fleet default |
 | `can_spawn` | bool | may this agent create its own teammates via `atrium ctl spawn`? Defaults **false** for a fleet agent |
+| `budget_usd` | number > 0 | what this agent and the agents it starts may spend; off unless set |
 | `deny` | array of strings | commands **this** agent may not run, on top of the fleet's `deny`. The way to stop a worker running workspace-wide builds (claude agents only) |
 | `codex` | object | this codex agent's own permissions beyond its posture, merged over the fleet's `codex` (scalars override, lists add). codex agents only; the banner warns when it sits on another. See [codex permissions](#codex-permissions-the-codex-block) |
 

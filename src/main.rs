@@ -21,7 +21,7 @@
 //! changed bytes. Zoom is the escape hatch back to perfect fidelity for a TUI
 //! that the emulator can't render pixel-exact (wide glyphs, sixel, mouse).
 
-use atrium::bar::{bar_paint, PaneInfo};
+use atrium::bar::{bar_paint_spend, PaneInfo};
 use atrium::input::{encode_sgr_click, Action, Dir, PrefixScanner};
 use atrium::layout::{self, Tree};
 use atrium::tile::screen_to_pane_local;

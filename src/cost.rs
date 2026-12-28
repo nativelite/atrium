@@ -170,6 +170,11 @@ pub fn read_transcript(file: &str, text: &str) -> Session {
         }
         s.requests += 1;
         s.tokens.add(&r.tokens);
+        // Claude Code writes its own notices (an API error, an interrupted turn)
+        // as responses of no model and no tokens: they cost nothing.
+        if r.tokens == Tokens::default() {
+            continue;
+        }
         s.usd = s
             .usd
             .zip(price(&r.model))
@@ -338,6 +343,19 @@ mod tests {
     }
 
     const OPUS: &str = "claude-opus-5-6";
+
+    #[test]
+    fn a_line_with_no_tokens_costs_nothing_whatever_its_model() {
+        let text = line(
+            "n",
+            "<synthetic>",
+            r#"{"input_tokens":0,"output_tokens":0}"#,
+            "",
+        );
+        let s = read_transcript("t", &text);
+        assert_eq!((s.requests, s.usd), (1, Some(0.0)));
+        assert!(s.models.is_empty());
+    }
 
     #[test]
     fn the_context_is_what_the_last_response_read_and_wrote() {

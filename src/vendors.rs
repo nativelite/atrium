@@ -979,12 +979,17 @@ impl AgentState {
         self.sessions.iter().collect()
     }
 
+    /// The session's transcript file, once it is known.
+    pub fn transcript_for(&self, session_id: &str) -> Option<&std::path::Path> {
+        Some(&self.sessions[*self.by_id.get(session_id)?].path)
+    }
+
     /// How many tokens the session's conversation holds, read from the end of
     /// its transcript. `None` when it is not known: no transcript yet, or no
     /// response within the part read.
     pub fn context_tokens_for(&self, session_id: Option<&str>) -> Option<u64> {
-        let view = &self.sessions[*self.by_id.get(session_id?)?];
-        crate::cost::context_tokens(&tail(&view.path, CONTEXT_TAIL).ok()?)
+        let path = self.transcript_for(session_id?)?;
+        crate::cost::context_tokens(&tail(path, CONTEXT_TAIL).ok()?)
     }
 }
 

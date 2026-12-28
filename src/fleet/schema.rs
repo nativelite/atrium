@@ -94,6 +94,12 @@ pub struct Fleet {
     /// one decision posted to its parent: "checkpoint and respawn?". Never a
     /// respawn by itself ([`crate::modstate::ModState::respawn_crossing`]).
     pub respawn_at: Option<u8>,
+    /// `budget_usd`: what the whole fleet may spend ([`crate::budget`]). Absent,
+    /// there is no limit.
+    pub budget_usd: Option<f64>,
+    /// `budget_stop_after_min`: pause agents this long after a limit is reached.
+    /// Absent, they go on.
+    pub budget_stop_after_min: Option<u64>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
     /// context injection; present → [`crate::context::parse_block`] resolves the
     /// provider and share level tolerantly (unknown values warn to stderr and
@@ -196,6 +202,8 @@ pub struct Agent {
     /// A session meant to be forked: its system prompt names no pane. Default
     /// false.
     pub shared: bool,
+    /// What this agent and the agents it starts may spend ([`crate::budget`]).
+    pub budget_usd: Option<f64>,
     /// Per-agent trust posture (`"plan"` / `"accept"` / `"automode"` / `"skip"`),
     /// overriding the fleet/session posture for THIS agent only. The reason it
     /// exists is mixed-model fleets: `automode` is gated per model on Anthropic's
@@ -228,6 +236,21 @@ pub struct Agent {
     /// What this codex pane may do beyond its posture, over the fleet's own
     /// `codex` block ([`crate::vendors::perms::CodexPerms`]). codex agents only.
     pub codex: Option<crate::vendors::perms::CodexPerms>,
+}
+
+impl Fleet {
+    /// The limits this file sets; none when it sets none.
+    pub fn budget(&self) -> crate::budget::Book {
+        let mut book = crate::budget::Book::default();
+        book.fleet = self.budget_usd;
+        book.agents = self
+            .agents
+            .iter()
+            .filter_map(|a| Some((a.name.clone(), a.budget_usd?)))
+            .collect();
+        book.stop_after_min = self.budget_stop_after_min;
+        book
+    }
 }
 
 impl Agent {
@@ -295,6 +318,16 @@ impl Agent {
         }
         v
     }
+}
+
+/// A `budget_usd`, of the fleet or one agent.
+fn budget(v: Option<&json::Value>, whose: &str) -> Result<Option<f64>, String> {
+    v.map(|v| {
+        v.as_f64()
+            .filter(|n| crate::budget::is_limit(*n))
+            .ok_or_else(|| format!("{whose}: \"budget_usd\" must be a number of dollars above 0"))
+    })
+    .transpose()
 }
 
 /// Parse an `atrium.fleet.json` text into the typed [`Fleets`] map.
@@ -409,6 +442,13 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
                     format!("fleet {name:?}: \"respawn_at\" must be a percentage 1..100")
                 })?,
         ),
+        None => None,
+    };
+    let budget_usd = budget(get("budget_usd"), &format!("fleet {name:?}"))?;
+    let budget_stop_after_min = match get("budget_stop_after_min") {
+        Some(v) => Some(v.as_i64().and_then(|n| u64::try_from(n).ok()).ok_or_else(
+            || format!("fleet {name:?}: \"budget_stop_after_min\" must be a whole number of minutes"),
+        )?),
         None => None,
     };
     let subagents_keep =
@@ -551,7 +591,7 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         )?),
         None => None,
     };
-    Ok(Fleet {
+    let fleet = Fleet {
         codex,
         grid,
         trust,
@@ -566,6 +606,8 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         subagents_keep,
         captions,
         respawn_at,
+        budget_usd,
+        budget_stop_after_min,
         identity,
         context,
         topics,
@@ -577,7 +619,13 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         deny,
         claude_aliases,
         agents,
-    })
+    };
+    if fleet.budget_stop_after_min.is_some() && !fleet.budget().on() {
+        return Err(format!(
+            "fleet {name:?}: \"budget_stop_after_min\" needs a \"budget_usd\", the fleet's or an agent's"
+        ));
+    }
+    Ok(fleet)
 }
 
 /// A `deny` list: an array of strings, or an error naming `whose` field.
@@ -660,6 +708,7 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
             .ok_or_else(|| format!("fleet agent {name:?}: \"shared\" must be true or false"))?,
         None => false,
     };
+    let budget_usd = budget(get("budget_usd"), &format!("fleet agent {name:?}"))?;
     let kickoff = str_field("kickoff")?;
     let worktree = str_field("worktree")?;
     let trust = str_field("trust")?;
@@ -707,6 +756,7 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
         effort,
         can_spawn,
         shared,
+        budget_usd,
         trust,
         worktree,
         kickoff,

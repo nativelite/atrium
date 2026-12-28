@@ -2,7 +2,8 @@
 
 use super::dispatch::{scope_denied, CtlSession};
 use super::panes::{
-    ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, pane_by_agent_mut, role_holder,
+    chain, ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, pane_by_agent_mut,
+    role_holder,
 };
 use super::sends::{repoint_parents, retarget_sends};
 use super::spawn::{pin_to_path, worktree_spawn_params};
@@ -48,6 +49,14 @@ pub(crate) fn respawn(
             "pane {id} is a teammate placeholder: it is started by its lead's Claude Code \
              (`respawn-pane`, through atrium's tmux shim) or killed, not respawned"
         ));
+    }
+    // A relaunch would be a fresh grace before the pause.
+    if cx.mods.budget.book.stop_after_min.is_some() {
+        if let Some(why) = cx.mods.budget.reached(&chain(windows, id)) {
+            return ctl::reply_err(&format!(
+                "{why}: nothing is restarted until the human raises it (Ctrl+A : budget <dollars>)"
+            ));
+        }
     }
     // The new process's mod will say hello again; nothing the old one
     // reported (its status, its answer) belongs to the relaunch.

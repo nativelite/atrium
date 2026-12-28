@@ -7,6 +7,7 @@
 //! The loop runs on a [`Host`]: a terminal ([`run`]), or nobody
 //! (`fleet up --headless`, through [`run_on`]). See `host`.
 
+mod budget;
 mod host;
 mod keys;
 mod resize;
@@ -135,6 +136,7 @@ struct RunState<'a> {
     /// What each pane's mod reported; laid over `world` by
     /// [`RunState::lay_mod_reports`].
     mods: atrium::modstate::ModState,
+    budget: budget::Watch,
     /// Claude Code's own teams led from this session's panes: refreshed in
     /// [`RunState::refresh_agents`] while the overview is up, read by the
     /// overview's paint.
@@ -261,6 +263,8 @@ impl RunState<'_> {
 
         self.mod_health();
 
+        self.budget_tick();
+
         self.resync_screen();
 
         // 5c. the host terminal's title and the needs-you ring (`attention`):
@@ -287,6 +291,7 @@ impl RunState<'_> {
         self.host.report_flash(&mut self.flash);
 
         // 6-7. paint the active window and the bar as one synchronized frame.
+        let spend = self.mods.budget.bar();
         self.renderer.paint(
             Scene {
                 windows: &mut self.windows,
@@ -299,6 +304,7 @@ impl RunState<'_> {
                     world: &self.world,
                     board: &self.board,
                     bus: &self.bus,
+                    spend: spend.as_ref(),
                 },
                 teams: &self.teams,
                 force_repaint: self.force_repaint,

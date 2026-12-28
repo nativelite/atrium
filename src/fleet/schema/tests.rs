@@ -683,3 +683,42 @@ fn a_fleet_can_turn_the_mod_off_and_a_non_bool_is_a_clear_error() {
     .unwrap_err();
     assert!(err.contains("\"mod\""), "unhelpful error: {err}");
 }
+
+#[test]
+fn a_budget_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
+    let with = |fleet: &str, agent: &str| {
+        parse(&format!(
+            r#"{{ "fleets": {{ "a": {{ {fleet} "agents": [{{ "name": "x", {agent} "cmd": ["claude"] }}] }} }} }}"#
+        ))
+    };
+    let book = with("", "").unwrap().get("a").unwrap().budget();
+    assert!(!book.on() && book.describe().is_none());
+    let book = with(
+        r#""budget_usd": 40, "budget_stop_after_min": 5,"#,
+        r#""budget_usd": 2.5,"#,
+    )
+    .unwrap()
+    .get("a")
+    .unwrap()
+    .budget();
+    assert_eq!((book.fleet, book.stop_after_min), (Some(40.0), Some(5)));
+    assert_eq!(
+        book.describe().unwrap(),
+        "budget $40 for the fleet, $2.50 for x (told at 80%; at the limit: no new agents, and \
+         running ones are paused 5 min later)"
+    );
+    for (fleet, agent, key) in [
+        (r#""budget_usd": 0,"#, "", "budget_usd"),
+        (r#""budget_usd": "40","#, "", "budget_usd"),
+        ("", r#""budget_usd": -1,"#, "budget_usd"),
+        (r#""budget_stop_after_min": 5,"#, "", "needs a"),
+        (
+            r#""budget_usd": 4, "budget_stop_after_min": -5,"#,
+            "",
+            "minutes",
+        ),
+    ] {
+        let err = with(fleet, agent).unwrap_err();
+        assert!(err.contains(key), "{fleet}{agent}: {err}");
+    }
+}

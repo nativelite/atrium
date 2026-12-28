@@ -165,6 +165,8 @@ pub struct Snapshot {
     pub panes: Vec<PaneRecord>,
     /// The session policy to re-apply on recovery; `None` on a v1 snapshot.
     pub policy: Option<PolicyRecord>,
+    /// The budget and what was spent of it; `None` when none was ever set.
+    pub budget: Option<crate::budget::Book>,
     /// Ownership and lifecycle; empty on a v1 snapshot.
     pub meta: SessionMeta,
 }
@@ -234,6 +236,7 @@ pub fn capture(
             })
             .collect(),
         policy,
+        budget: crate::budget::session_book(),
         meta: SessionMeta::default(),
     }
 }
@@ -364,6 +367,10 @@ fn snapshot_to_json(s: &Snapshot) -> Value {
         (
             "policy".to_string(),
             s.policy.as_ref().map(policy_to_json).unwrap_or(Value::Null),
+        ),
+        (
+            "budget".to_string(),
+            s.budget.as_ref().map_or(Value::Null, |b| b.to_json()),
         ),
         ("meta".to_string(), meta_to_json(&s.meta)),
     ])
@@ -632,6 +639,11 @@ fn snapshot_from_json(v: &Value) -> Option<Snapshot> {
         layout: LayoutRecord { ids, focus },
         panes,
         policy: policy_from_json(get(o, "policy"))?,
+        // Strict like `deny`: a damaged limit must not read as no limit.
+        budget: match get(o, "budget") {
+            None | Some(Value::Null) => None,
+            Some(b) => Some(crate::budget::Book::from_json(b)?),
+        },
         meta: meta_from_json(get(o, "meta")),
     })
 }

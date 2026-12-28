@@ -693,6 +693,8 @@ fn windows_spelled(p: &str) -> bool {
 /// The broker's memory of every pane's mod, keyed by agent id.
 #[derive(Debug, Default)]
 pub struct ModState {
+    /// What the panes spent, and the limits on it.
+    pub budget: crate::budget::Budget,
     panes: HashMap<usize, (Option<ModInfo>, PaneReport)>,
     answer_seq: u64,
     /// Panes whose context crossed `respawn_at` and were flagged; cleared when
@@ -905,12 +907,21 @@ impl ModState {
         self.panes.get(&pane).map(|(_, r)| r)
     }
 
+    /// A new session's, spending against `book`.
+    pub fn with_budget(book: crate::budget::Book) -> ModState {
+        ModState {
+            budget: crate::budget::Budget::new(book),
+            ..ModState::default()
+        }
+    }
+
     /// Drop everything about a pane: it exited, or was respawned as a new
     /// process whose mod will say hello again. Replies it already gave stay
     /// readable until they expire; every question it never answered — queued,
     /// or taken by a mod that died with it in flight — is dropped, so the
     /// next process under this pane id starts with a clear queue.
     pub fn forget(&mut self, pane: usize) {
+        self.budget.forget(pane);
         self.panes.remove(&pane);
         self.expect.remove(&pane);
         self.aside.remove(&pane);
@@ -961,6 +972,12 @@ impl ModState {
     /// Why the pane's mod was set aside, if it was.
     pub fn aside(&self, pane: usize) -> Option<Aside> {
         self.aside.get(&pane).copied()
+    }
+
+    /// Does the pane's mod say what the pane costs? Not when it never did, was
+    /// set aside, or went quiet: then the transcript is priced instead.
+    pub fn counts_cost(&self, pane: usize) -> bool {
+        self.budget.heard(pane) && self.aside(pane).is_none() && !self.inbox_lost(pane)
     }
 
     /// Did the pane's mod stop collecting its deliveries?

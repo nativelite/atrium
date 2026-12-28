@@ -7,6 +7,8 @@ pub(crate) struct Coord<'a> {
     pub(crate) world: &'a atrium::vendors::AgentState,
     pub(crate) board: &'a atrium::board::Board,
     pub(crate) bus: &'a atrium::bus::Bus,
+    /// The bar's spending figure, and whether it wants attention.
+    pub(crate) spend: Option<&'a (String, bool)>,
 }
 
 /// Render the full-screen coordination overlay (`Ctrl+A b`): the shared **board**
@@ -293,7 +295,9 @@ pub(crate) fn render_log_panel(
     scroll: usize,
     now_ms: u64,
 ) -> String {
-    let Coord { world, board, bus } = coord;
+    let Coord {
+        world, board, bus, ..
+    } = coord;
     let mut out = String::from("\x1b[?25l");
     let log = collect_log(windows, world, board, bus);
     out.push_str(&format!(

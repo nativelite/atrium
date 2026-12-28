@@ -1,7 +1,7 @@
 //! Applying one ctl request against the live windows.
 
 use super::panes::{
-    caller_privileged, ctl_candidates, ctl_parents, pane_by_agent, pane_label, status_label,
+    caller_privileged, chain, ctl_candidates, ctl_parents, pane_by_agent, pane_label, status_label,
 };
 use super::reply::{audit_outcome, audit_reply, current_subs, reply_tree};
 use super::respawn::respawn;
@@ -812,6 +812,10 @@ pub(crate) fn inbox_items(
     pending: &mut Vec<PendingSend>,
     mods: &mut atrium::modstate::ModState,
 ) -> Vec<ctl::InboxItem> {
+    // Paused by the budget: what is queued waits until it is raised.
+    if mods.budget.held(me.0) {
+        return Vec::new();
+    }
     let mut items: Vec<ctl::InboxItem> = take_for(pending, me)
         .into_iter()
         .map(|(origin, text)| {
@@ -1139,6 +1143,13 @@ fn report(r: ctl::ReportReq, caller: Option<AgentId>, cx: &mut CtlSession<'_>) -
         }
     }
     let seq = cx.mods.report(me.0, &r, now);
+    if let Some(usd) = r.cost_usd {
+        let session = pane_by_agent(cx.windows, me).and_then(|p| p.session_id.clone());
+        let chain = chain(cx.windows, me);
+        cx.mods
+            .budget
+            .reported(me.0, session.as_deref(), &chain, usd);
+    }
     // A reply to a queued question: accepted only from the pane it was put to.
     // A refusal is the reply, but the rest of the report — a status, a
     // caption, the files edited — is applied first, as it would be alone.
@@ -1303,7 +1314,13 @@ fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSes
     }
     let detail = format!("pane={pane} pct={pct}");
     let kind = atrium::bus::Kind::DecisionNeeded;
-    post_of_pane(kind, "respawn-decision", &fields, &detail, now, cx);
+    post_of_pane(
+        Post::of(cx),
+        (kind, "respawn-decision"),
+        &fields,
+        &detail,
+        now,
+    );
 }
 
 /// A shared pane outgrew what saves by being forked: say so once, on the bar
@@ -1342,20 +1359,46 @@ fn post_large_source(pane: AgentId, now: u64, cx: &mut CtlSession<'_>) {
         Instant::now(),
     ));
     let kind = atrium::bus::Kind::Fyi;
-    post_of_pane(kind, "large-source", &fields, &detail, now, cx);
+    post_of_pane(Post::of(cx), (kind, "large-source"), &fields, &detail, now);
+}
+
+/// What [`post_of_pane`] writes to.
+pub(crate) struct Post<'a> {
+    pub(crate) windows: &'a [Window],
+    pub(crate) bus: &'a mut atrium::bus::Bus,
+    pub(crate) pending: &'a mut Vec<PendingSend>,
+    pub(crate) mods: &'a atrium::modstate::ModState,
+    pub(crate) audit: &'a mut atrium::audit::Audit,
+}
+
+impl<'a> Post<'a> {
+    fn of(cx: &'a mut CtlSession<'_>) -> Post<'a> {
+        Post {
+            windows: cx.windows,
+            bus: cx.bus,
+            pending: cx.pending,
+            mods: cx.mods,
+            audit: cx.audit,
+        }
+    }
 }
 
 /// Publish what atrium has to say of a pane on the `atrium` topic, wake whoever
 /// it is for, and audit it as `verb`.
-fn post_of_pane(
-    kind: atrium::bus::Kind,
-    verb: &str,
+pub(crate) fn post_of_pane(
+    to: Post<'_>,
+    (kind, verb): (atrium::bus::Kind, &str),
     fields: &[(String, String)],
     detail: &str,
     now: u64,
-    cx: &mut CtlSession<'_>,
 ) {
-    let (windows, bus, pending) = (&*cx.windows, &mut *cx.bus, &mut *cx.pending);
+    let Post {
+        windows,
+        bus,
+        pending,
+        mods,
+        audit,
+    } = to;
     match bus.publish("atrium", kind, None, fields, now) {
         Ok(e) => {
             let candidates = ctl_candidates(windows);
@@ -1367,14 +1410,14 @@ fn post_of_pane(
             // The message names the pane by its role, which its spawner chose.
             let policy = trust_mode();
             for (tid, text) in wakes {
-                if wake_may_land(windows, cx.mods, tid, ctl::TextFrom::Pane, policy) {
+                if wake_may_land(windows, mods, tid, ctl::TextFrom::Pane, policy) {
                     queue_send(pending, tid, text, SendOrigin::BusWake, SentBy::default());
                 }
             }
-            cx.audit.record(None, verb, detail, true, "");
+            audit.record(None, verb, detail, true, "");
         }
         Err(msg) => {
-            cx.audit.record(None, verb, detail, false, &msg);
+            audit.record(None, verb, detail, false, &msg);
         }
     }
 }

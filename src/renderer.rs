@@ -186,7 +186,12 @@ impl Renderer {
             tiled_dirty,
             pane_output,
         } = scene;
-        let Coord { world, board, bus } = coord;
+        let Coord {
+            world,
+            board,
+            bus,
+            spend,
+        } = coord;
         let Ui {
             rows,
             cols,
@@ -404,7 +409,7 @@ impl Renderer {
                 rows
             )
         } else {
-            bar_paint(&infos, rows, cols as usize, note)
+            bar_paint_spend(spend, &infos, rows, cols as usize, note)
         };
         let mut bar_appended = false;
         if pane_output {

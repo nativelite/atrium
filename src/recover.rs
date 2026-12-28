@@ -404,6 +404,10 @@ fn plan_resume(
         topics: p.topics.clone(),
     });
     let mut notice = recovery_notice(&snap.panes, applied.as_ref(), !trust_typed, trust);
+    if let Some(line) = snap.budget.as_ref().and_then(|b| b.describe()) {
+        notice.push_str("\n  ");
+        notice.push_str(&line);
+    }
     if let Some(line) = source.and_then(sidecar_summary) {
         notice.push('\n');
         notice.push_str(&line);
@@ -686,6 +690,9 @@ fn resume_session(
             atrium::session_store::seed_sidecar(file, "bus");
             atrium::session_store::seed_sidecar(file, "board");
         }
+    }
+    if let Some(book) = snap.budget.clone() {
+        atrium::budget::set_session_book(book);
     }
     // Re-install the session guards BEFORE any pane spawns, in the same order
     // `fleet up` does: the deny list and memory ceiling are read at each spawn,

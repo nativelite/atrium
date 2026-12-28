@@ -22,6 +22,7 @@ pub mod audit;
 pub mod bar;
 pub mod bind;
 pub mod bridge;
+pub mod budget;
 pub mod buildpool;
 pub mod cgroup;
 pub mod claude_teams;

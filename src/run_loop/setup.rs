@@ -132,7 +132,10 @@ impl<'a> RunState<'a> {
             keys,
             deliberate_exit: false,
             quit_armed: None,
-            mods: atrium::modstate::ModState::default(),
+            mods: atrium::modstate::ModState::with_budget(
+                atrium::budget::session_book().unwrap_or_default(),
+            ),
+            budget: Default::default(),
             teams: atrium::claude_teams::TeamWatch::new(),
         })
     }

@@ -111,6 +111,8 @@ The file is read **read-only**. atrium never writes it.
 | `teams_env` | optional | The environment variable **names** a Claude Code lead may set on its split-pane teammates in this fleet: an array such as `["AWS_PROFILE", "HTTPS_PROXY"]`, each a letter or `_` then up to 63 of `A-Z a-z 0-9 _`. Empty by default: a teammate gets what atrium gave its lead (identity, context variables, program) and the three team variables, and nothing else from the lead's command line. Set here, it **replaces** the config's `"teams_env"` (an empty array allows none); absent, the config's fills it. The launch banner shows a list that is not empty, with a `WARNING` for names that move where settings are read from or where traffic goes (`CLAUDE_CONFIG_DIR`, `HOME`, `USERPROFILE`, `APPDATA`, `ANTHROPIC_BASE_URL`, anything ending `_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SystemRoot`). Never listable, in any case, and a load error: a name containing `SKIP_PERMISSIONS`, an `ATRIUM_` name, `TMUX`, `TMUX_PANE`, `PATH`, `PATHEXT`, `NODE_OPTIONS`, `BUN_OPTIONS`, `CLAUDE_CODE_PLUGIN_DIRS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, a `DYLD_` name, `BASH_ENV`, `ENV`, `ComSpec`, `SHELL`, `CLAUDE_CODE_SHELL`, `GIT_SSH_COMMAND`, a `GIT_CONFIG_` name, `CARGO_MAKEFLAGS`, `CLAUDE_CODE_TEAMMATE_COMMAND`. Each entry lets any process holding a claude pane's token choose that variable for the pane's teammates, so list a base URL or a proxy only when your leads really set one. A session brought back with `atrium recover` uses the config's list. See [a teammate's environment](control-plane.md#a-teammates-environment). |
 | `subagents` | optional | How the model's subagents run in claude panes: `panes` (visible panes beside the caller, the default), `native` (the engine's own, invisible) or `deny`. |
 | `respawn_at` | optional | A context-window fill, in percent, at which a claude pane that is at its prompt gets one `decision_needed` posted to its parent on the `atrium` topic ("checkpoint and respawn it?"), with the parent woken. Never a respawn by itself. Needs the mod. |
+| `budget_usd` | optional | What the whole fleet may spend, in dollars. **Off unless set.** See [Spending limits](#spending-limits). |
+| `budget_stop_after_min` | optional | With a budget: pause agents this many minutes after a limit is reached (`0` = at once). Absent, running agents go on. |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
 | `trust` | optional | The trust posture the whole fleet runs at. |
@@ -173,6 +175,7 @@ Each agent needs a **`name`** and a **`cmd`** (command plus args). Everything el
 | `effort` | `--effort` | The reasoning effort (codex: `-c model_reasoning_effort`). |
 | `can_spawn` | `ctl spawn` capability | May this agent create teammates? **Defaults to `false`.** |
 | `shared` | system prompt | A session other panes will be forked from (`ctl spawn --fork-of`): its system prompt names no pane, role or worktree, and tells it to read but not edit. Defaults to `false`. See [warm forks](control-plane.md#warm-forks-start-workers-from-one-that-has-read-the-code). |
+| `budget_usd` | spending limit | What this agent, and the agents it starts, may spend. Off unless set. See [Spending limits](#spending-limits). |
 | `trust` | `--trust` for this pane | Overrides the fleet-level `trust` for this one agent, capped at the fleet/session ceiling (a per-agent posture can de-escalate, never elevate). See [trust and security](trust-and-security.md). |
 | `worktree` | worktree group | The worktree group this agent joins. Agents sharing a name co-develop one worktree and branch; distinct names are isolated. See [worktrees](worktrees.md). |
 | `kickoff` | first prompt | An opening message submitted to the agent once it is up (distinct from `prompt`, which is appended to its system prompt) — the initiative that starts it working. |
@@ -215,6 +218,51 @@ If a fleet turns the control plane on (`allow_ctl`) and coordinates by spawning 
 Each agent still gets its own `--session-id`, so the agent-aware chrome binds each pane independently.
 
 **A codex agent** takes the same fields, spelled the way codex takes them: codex has no `--append-system-prompt` or `--effort` and exits on either, and its `--add-dir` takes one directory. atrium writes the codex form for an agent whose `cmd` is codex, so one roster can mix the two. Its `prompt`, the ctl directive and the worktree norms reach it as `-c developer_instructions="…"`, which codex puts in its developer message. `deny` still binds claude agents only. Its `cmd` may carry any other codex option (`--enable network_proxy`, `-c model_verbosity="low"`, `--search`, …) except the sandbox and approval ones, which atrium strips, and `-C`/`--add-dir`, which it refuses in favour of `cwd`/`add_dirs`: see [what a codex command may carry](trust-and-security.md#what-a-codex-command-may-carry). With the control plane on, a codex agent at `plan`, `accept` or `automode` is also let reach atrium's control socket from inside its sandbox, and nothing else: see [codex panes](trust-and-security.md#codex-panes).
+
+## Spending limits
+
+Off unless you set one. With no `budget_usd` in the fleet file, nothing is
+counted, shown or refused.
+
+```jsonc
+"budget_usd": 40,              // the whole fleet
+"budget_stop_after_min": 5,    // optional: pause agents 5 minutes after
+"agents": [
+  { "name": "lead", "cmd": ["claude"], "budget_usd": 15 }   // it, and what it starts
+]
+```
+
+- **The bar** shows what was spent, `$12.40/$40`, amber from 80% of any limit.
+- **At 80%** you get one decision, naming who spent most. An agent's own limit
+  goes to its parent, when it has one.
+- **At 100%** `ctl spawn` is refused for every agent the limit covers. Running
+  agents go on, unless `budget_stop_after_min` is set.
+- **The pause**: an agent that is working is told once to save its work. After
+  the grace, any turn it is in is interrupted, what is sent to it waits, and
+  `ctl respawn` is refused. Nothing is killed: raise the limit and it goes on.
+
+**Raise it at the keyboard:** `Ctrl+A :` then `budget 60`. Also `budget dev 10`,
+`budget off`, and `budget` alone for who spent what. This works in a session that
+started without a limit too. In a headless session, `atrium attach` to it first.
+There is deliberately no `ctl` verb for it: an agent cannot raise its own limit.
+
+The count outlives the agents. A respawn, a closed pane or `atrium recover`
+continues it, and recovery restores the limit.
+
+What the figure is, and is not:
+
+- It is Claude Code's own cost figure, as each pane's mod reports it. A pane
+  without a working mod is priced from its transcript about once a minute, as
+  `atrium cost` does. If its model has no price there, you are told, and the bar
+  shows a `+`: `$12.40+/$40`.
+- On a subscription it is what the same use would cost through the API, not a
+  charge.
+- codex agents are not counted. The launch banner says so.
+- A limit is noticed after the money is spent, so the total ends somewhat past
+  it: by the turns in progress and, with a pause, by the grace.
+- An old conversation resumed into the fleet can bring its earlier cost along.
+- It limits agents that go wrong, not hostile ones: a program an agent runs can
+  spend elsewhere.
 
 ## Designate a lead
 

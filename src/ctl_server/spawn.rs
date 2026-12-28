@@ -1,7 +1,9 @@
 //! `ctl spawn`: a visible worker in a new window, or `--here` beside the caller.
 
 use super::dispatch::CtlSession;
-use super::panes::{ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, role_holder};
+use super::panes::{
+    chain, ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, role_holder,
+};
 use crate::*;
 use atrium::ctl;
 
@@ -418,6 +420,9 @@ fn spawn_hold(
             depth: p.depth,
         });
     let live = cx.windows.iter().map(|w| w.panes.len()).sum::<usize>();
+    if let Some(why) = over_budget(cx, caller) {
+        return ctl::reply_err(&why);
+    }
     let new_depth = match hold_allowed(
         facts,
         atrium::tmux_shim::session_enabled(),
@@ -431,6 +436,15 @@ fn spawn_hold(
     // No posture: the pane is not an agent's (`Off` adds nothing to a
     // command that is not one).
     spawn_worker_here(cx, sp, caller, new_depth, ctl::TrustMode::Off, None)
+}
+
+/// The refusal when a limit that covers the caller is spent.
+fn over_budget(cx: &CtlSession<'_>, caller: Option<AgentId>) -> Option<String> {
+    let chain = caller.map_or_else(Vec::new, |c| chain(cx.windows, c));
+    let why = cx.mods.budget.reached(&chain)?;
+    Some(format!(
+        "{why}: no new agents start until the human raises it (Ctrl+A : budget <dollars>)"
+    ))
 }
 
 /// `ctl spawn`: the guards, in order — may this caller create teammates, is the
@@ -448,6 +462,9 @@ pub(crate) fn spawn(
     // command, so none of the command's checks below has anything to check.
     if sp.hold {
         return spawn_hold(&sp, caller, cx);
+    }
+    if let Some(why) = over_budget(cx, caller) {
+        return ctl::reply_err(&why);
     }
     let windows = &mut *cx.windows;
     let max_depth = cx.max_depth;

@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A warning when a scout is too large to fork cheaply** (over 60K tokens): once
   when a shared pane reaches it, and in the reply to each fork of it. Advice
   only; the fork still starts.
+- **Spending limits (off by default).** `budget_usd` for a fleet or one agent: the
+  bar shows what was spent, you are asked at 80%, and at 100% no new agents start.
+  `budget_stop_after_min` also pauses running agents, after telling them to save
+  their work. Raised only at the keyboard (`Ctrl+A :` then `budget 60`); the count
+  survives respawns and `atrium recover`.
+
+### Fixed
+- `atrium cost` priced a session as unknown when Claude Code had written a notice
+  of its own into the transcript (no model, no tokens).
 
 ## [0.49.1] - 2026-12-07
 

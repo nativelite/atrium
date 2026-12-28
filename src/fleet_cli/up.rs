@@ -481,6 +481,11 @@ fn approve(launch: &FleetLaunch) -> Result<Option<Teardown>, String> {
     atrium::tmux_shim::set_session_teams_env(fleet.teams_env.clone().unwrap_or_default());
     // And when an idle pane's parent is asked to checkpoint and respawn it.
     atrium::modstate::set_session_respawn_at(fleet.respawn_at);
+    // And what it may spend.
+    let budget = fleet.budget();
+    if budget.on() {
+        atrium::budget::set_session_book(budget);
+    }
     // And whether the mod may spend a small model call on captions.
     atrium::modstate::set_session_captions(fleet.captions.unwrap_or(false));
     // And how its claude panes run the model's subagents.

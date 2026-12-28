@@ -9,6 +9,7 @@ impl RunState<'_> {
         let RunState {
             host: _,
             mods: _,
+            budget: _,
             teams: _,
             attention: _,
             ask: _,

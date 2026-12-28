@@ -93,6 +93,62 @@ fn jstr(v: &str) -> String {
     Value::String(v.to_string()).to_string()
 }
 
+/// What a pane's mod reports counts against its own limit and its parent's; a
+/// spent limit refuses new agents to those it covers, a root pane included, and
+/// a paused pane is given nothing until the limit is raised.
+#[test]
+fn a_spent_budget_refuses_new_agents_and_holds_a_paused_pane() {
+    let mut fx = Fx::new();
+    let (lead, lead_token) = fx.agent_pane("lead", None);
+    let (dev, dev_token) = fx.agent_pane("dev", Some(lead));
+    let (_, other_token) = fx.agent_pane("other", None);
+    let ops = operators(&[]);
+    let spawn = r#""cmd":"spawn","argv":["claude","--dangerously-nothing"]"#;
+    let refusal = |v: &Value| v.to_string();
+    let cost = |usd: f64| format!(r#""cmd":"report","cost":{usd}"#);
+    fx.apply(&ops, &as_pane(&dev_token, &cost(500.0)));
+    let before = refusal(&fx.apply(&ops, &as_pane(&lead_token, spawn)));
+    assert!(before.contains("dangerously"), "off by default: {before}");
+
+    fx.mods
+        .budget
+        .book
+        .agents
+        .insert("lead".to_string(), 1000.0);
+    fx.mods.budget.book.stop_after_min = Some(0);
+    fx.apply(&ops, &as_pane(&dev_token, &cost(999.0)));
+    let near = refusal(&fx.apply(&ops, &as_pane(&lead_token, spawn)));
+    assert!(near.contains("dangerously"), "{near}");
+    fx.apply(&ops, &as_pane(&lead_token, &cost(1.0)));
+    for token in [&lead_token, &dev_token] {
+        // The dev pane may not spawn at all; the lead is refused for the money.
+        pane_by_agent_mut(&mut fx.windows, dev).unwrap().can_spawn = true;
+        let said = refusal(&fx.apply(&ops, &as_pane(token, spawn)));
+        assert!(
+            said.contains("lead has spent $1000 of its $1000 budget"),
+            "{said}"
+        );
+    }
+    let respawn = format!(r#""cmd":"respawn","target":"{dev}""#);
+    let said = refusal(&fx.apply(&ops, &as_pane(&lead_token, &respawn)));
+    assert!(said.contains("nothing is restarted"), "{said}");
+    let other = refusal(&fx.apply(&ops, &as_pane(&other_token, spawn)));
+    assert!(other.contains("dangerously"), "not the lead's: {other}");
+
+    let send = r#""cmd":"send","target":"dev","text":"go on""#;
+    fx.apply(&ops, &as_pane(&lead_token, send));
+    let names = chain(&fx.windows, dev);
+    assert_eq!(names, ["dev", "lead"]);
+    fx.mods.budget.watch(dev.0, &names, 1);
+    assert!(
+        inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty(),
+        "paused"
+    );
+    fx.mods.budget.book.agents.clear();
+    fx.mods.budget.watch(dev.0, &names, 2);
+    assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 1);
+}
+
 /// A shared pane that outgrew what saves by being forked is remarked on once,
 /// at its prompt, to its parent; a small one, and one that is not shared, never.
 #[test]
