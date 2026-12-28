@@ -47,7 +47,7 @@ atrium --allow-ctl --ctl-socket atrium-main claude                  # Windows: a
 ATRIUM_CTL_SOCKET=/run/user/1000/atrium.sock atrium --allow-ctl up team
 ```
 
-- **The flag wins over `ATRIUM_CTL_SOCKET`**, and either one only names the endpoint: the control plane is still switched on by `--allow-ctl` (or the fleet file). The flag is a session flag and goes before the command, among the others in any order; `atrium fleet up <name>` and `atrium recover`, which parse their own flags, take the choice from `ATRIUM_CTL_SOCKET`.
+- **The flag wins over `ATRIUM_CTL_SOCKET`**, and either one only names the endpoint: the control plane is still switched on by `--allow-ctl` (or the fleet file). The flag is a session flag and goes before the command, among the others in any order; `atrium fleet up <name>` and `atrium recover` also take it anywhere among their own flags (`atrium fleet up team --ctl-socket /run/user/1000/atrium.sock`). Both `--ctl-socket <path>` and `--ctl-socket=<path>` work.
 - **Panes receive the chosen address as `ATRIUM_CTL`**, exactly as they receive the default one.
 - **A path with a live listener is refused.** If another session is serving on it, the launch ends with `atrium: ctl socket <path> could not be bound: a server is already listening on <path>` before the terminal is taken, and that session keeps its endpoint. (A resumed or recovered session reports the same failure in the bar and runs without ctl.)
 - **A stale path is taken over.** On unix a socket file left by a session that was killed refuses a connect; atrium removes it and binds. A file at the path that is not a socket is never removed: the launch fails. A Windows pipe name cannot go stale.

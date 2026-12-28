@@ -191,6 +191,16 @@ pub(crate) fn recover_cmd(args: &[String]) -> ExitCode {
         print!("{}", atrium::help::RECOVER);
         return ExitCode::SUCCESS;
     }
+    let (socket, args) = match atrium::ipc::take_own_socket_flag(args) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            eprintln!("atrium recover: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(address) = socket {
+        atrium::ipc::set_socket_flag(address);
+    }
     // recover's own flags first; everything else is the session flags `parse_flags`
     // knows (`--trust`, `--allow-ctl`, `--max-depth`).
     let mut list = false;
