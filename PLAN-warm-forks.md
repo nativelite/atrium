@@ -251,8 +251,8 @@ The finished feature was then run with real panes and no patch ($0.36): four
 forks of a 44K scout, two of which were followed through an edit and a commit.
 Both named themselves correctly and committed only on their own branch.
 
-Left open: a warning when the source is too large, the 5-minute cache, and
-`automode` and `skip`. Next evidence should come from real fleet work, read with
+A warning for a source over 60K tokens was added afterwards. Left open: the
+5-minute cache, and `automode` and `skip`. Next evidence should come from real fleet work, read with
 `atrium cost`.
 
 ## Stage 2 (dropped): does it save money? Cap $70

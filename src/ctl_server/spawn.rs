@@ -491,7 +491,7 @@ pub(crate) fn spawn(
     // the caller's own kind.
     let source = match sp.fork_of.as_deref() {
         None => None,
-        Some(target) => match fork::source(windows, target, caller, privileged) {
+        Some(target) => match fork::source(windows, cx.world, target, caller, privileged) {
             Ok(source) => Some(source),
             Err(reply) => return reply,
         },
@@ -546,6 +546,7 @@ pub(crate) fn spawn(
         return ctl::reply_err(why);
     }
     let mut notes: Vec<String> = Vec::new();
+    notes.extend(source.as_ref().and_then(|s| s.warning.clone()));
     if sp.argv.is_empty() {
         let own = caller
             .and_then(|cid| pane_by_agent(windows, cid))

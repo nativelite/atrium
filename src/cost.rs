@@ -181,6 +181,40 @@ pub fn read_transcript(file: &str, text: &str) -> Session {
     s
 }
 
+/// How many tokens the conversation holds after the last response in `text`
+/// (a transcript, or the end of one): what that response read, and what it
+/// wrote. This is what a fork's every turn reads again. A subagent's response
+/// is not part of it.
+pub fn context_tokens(text: &str) -> Option<u64> {
+    text.lines().rev().find_map(|line| {
+        let (_, r) = response_of(line)?;
+        let side = json::parse(line).ok()?.get("isSidechain") == Some(&Value::Bool(true));
+        let t = r.tokens;
+        let held = [t.cache_write_5m, t.cache_write_1h, t.cache_read, t.output]
+            .iter()
+            .fold(t.input, |sum, n| sum.saturating_add(*n));
+        (!side && held > 0).then_some(held)
+    })
+}
+
+/// A source this large is worth a word before it is forked. Every turn of
+/// every fork reads the source again: a 59K source was measured to save, and
+/// the estimate has forks costing more than fresh workers from about 75K.
+pub const LARGE_SOURCE: u64 = 60_000;
+
+/// What to say of a source holding `tokens`, or `None` while it is small
+/// enough. Advice: nothing is refused for it.
+pub fn large_source(tokens: u64) -> Option<String> {
+    let k = tokens / 1000;
+    (tokens > LARGE_SOURCE).then(|| {
+        format!(
+            "holds about {k}K tokens, which every turn of every fork reads again: over 60K \
+             forks save little, and from about 75K they can cost more than fresh workers. A \
+             new scout that reads only what the workers share (about 40K) saves more"
+        )
+    })
+}
+
 /// The sum over `sessions`; `None` when any of them has no price.
 fn total_usd(sessions: &[Session]) -> Option<f64> {
     sessions.iter().try_fold(0.0, |sum, s| Some(sum + s.usd?))
@@ -304,6 +338,33 @@ mod tests {
     }
 
     const OPUS: &str = "claude-opus-5-6";
+
+    #[test]
+    fn the_context_is_what_the_last_response_read_and_wrote() {
+        let small = r#"{"input_tokens":1,"output_tokens":1}"#;
+        let last = concat!(
+            r#"{"input_tokens":2,"cache_read_input_tokens":50000,"output_tokens":300,"#,
+            r#""cache_creation":{"ephemeral_5m_input_tokens":10,"ephemeral_1h_input_tokens":4000}}"#
+        );
+        let text = [
+            line("a", OPUS, small, ""),
+            line("b", OPUS, last, ""),
+            line("s", OPUS, small, r#","isSidechain":true"#),
+            r#"{"type":"user","message":{}}"#.to_string(),
+        ]
+        .join("\n");
+        assert_eq!(context_tokens(&text), Some(54_312));
+        // The end of a transcript can open in the middle of a line.
+        assert_eq!(context_tokens(&text[40..]), Some(54_312));
+        assert_eq!(context_tokens("cut off\n{}"), None);
+    }
+
+    #[test]
+    fn only_a_large_source_is_remarked_on() {
+        assert_eq!(large_source(LARGE_SOURCE), None);
+        let said = large_source(82_400).unwrap();
+        assert!(said.contains("about 82K tokens"), "{said}");
+    }
 
     /// What Claude Code writes for a response a fork copied: print mode names
     /// the source in `requestSessionId` alone, an interactive pane in both.

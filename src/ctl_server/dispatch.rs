@@ -1170,6 +1170,8 @@ fn report(r: ctl::ReportReq, caller: Option<AgentId>, cx: &mut CtlSession<'_>) -
             post_respawn_decision(me, threshold, now, cx);
         }
     }
+    // A shared pane is read by every fork of it: say when it grows too large.
+    post_large_source(me, now, cx);
     match refused_ask {
         Some(err) => ctl::reply_err(&err),
         None => ctl::reply_reported(me, seq),
@@ -1274,7 +1276,7 @@ fn post_collision_decision(c: &atrium::modstate::Collision, now: u64, cx: &mut C
 /// parent woken as any addressed pane is. A publish the bus refuses (a full
 /// ring, the rate cap) is audited and dropped: the next crossing asks again.
 fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSession<'_>) {
-    let (windows, bus, pending) = (&*cx.windows, &mut *cx.bus, &mut *cx.pending);
+    let windows = &*cx.windows;
     let Some(p) = pane_by_agent(windows, pane) else {
         return;
     };
@@ -1300,13 +1302,61 @@ fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSes
         ));
     }
     let detail = format!("pane={pane} pct={pct}");
-    match bus.publish(
-        "atrium",
-        atrium::bus::Kind::DecisionNeeded,
-        None,
-        &fields,
-        now,
-    ) {
+    let kind = atrium::bus::Kind::DecisionNeeded;
+    post_of_pane(kind, "respawn-decision", &fields, &detail, now, cx);
+}
+
+/// A shared pane outgrew what saves by being forked: say so once, on the bar
+/// and as one `fyi` on the `atrium` topic, addressed to its parent.
+fn post_large_source(pane: AgentId, now: u64, cx: &mut CtlSession<'_>) {
+    let Some(p) = pane_by_agent(cx.windows, pane).filter(|p| p.shared) else {
+        return;
+    };
+    if !cx.mods.may_size_source(pane.0, now) {
+        return;
+    }
+    let Some(tokens) = cx.world.context_tokens_for(p.session_id.as_deref()) else {
+        return;
+    };
+    let Some(why) = atrium::cost::large_source(tokens) else {
+        return;
+    };
+    let me = pane_label(pane, p.role.as_deref());
+    let mut fields = vec![
+        ("pane".to_string(), pane.0.to_string()),
+        ("msg".to_string(), format!("{me} is shared and {why}")),
+    ];
+    if let Some(parent) = p.parent.and_then(|id| pane_by_agent(cx.windows, id)) {
+        fields.push((
+            "to".to_string(),
+            pane_label(parent.agent_id, parent.role.as_deref()),
+        ));
+    }
+    let detail = format!("pane={pane} tokens={tokens}");
+    cx.mods.said_large_source(pane.0);
+    *cx.flash = Some((
+        format!(
+            "{me} holds {}K tokens: large for a pane to fork",
+            tokens / 1000
+        ),
+        Instant::now(),
+    ));
+    let kind = atrium::bus::Kind::Fyi;
+    post_of_pane(kind, "large-source", &fields, &detail, now, cx);
+}
+
+/// Publish what atrium has to say of a pane on the `atrium` topic, wake whoever
+/// it is for, and audit it as `verb`.
+fn post_of_pane(
+    kind: atrium::bus::Kind,
+    verb: &str,
+    fields: &[(String, String)],
+    detail: &str,
+    now: u64,
+    cx: &mut CtlSession<'_>,
+) {
+    let (windows, bus, pending) = (&*cx.windows, &mut *cx.bus, &mut *cx.pending);
+    match bus.publish("atrium", kind, None, fields, now) {
         Ok(e) => {
             let candidates = ctl_candidates(windows);
             let parents = ctl_parents(windows);
@@ -1321,11 +1371,10 @@ fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSes
                     queue_send(pending, tid, text, SendOrigin::BusWake, SentBy::default());
                 }
             }
-            cx.audit.record(None, "respawn-decision", &detail, true, "");
+            cx.audit.record(None, verb, detail, true, "");
         }
         Err(msg) => {
-            cx.audit
-                .record(None, "respawn-decision", &detail, false, &msg);
+            cx.audit.record(None, verb, detail, false, &msg);
         }
     }
 }

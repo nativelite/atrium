@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`atrium cost <transcript>… [--json]`**: tokens, the share read from cache,
   and dollars per claude session. Responses a fork copied from its source are
   counted apart, never twice.
+- **A warning when a scout is too large to fork cheaply** (over 60K tokens): once
+  when a shared pane reaches it, and in the reply to each fork of it. Advice
+  only; the fork still starts.
 
 ## [0.49.1] - 2026-12-07
 

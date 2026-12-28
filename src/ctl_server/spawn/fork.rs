@@ -12,12 +12,15 @@ use atrium::ctl;
 pub(super) struct Source {
     session: String,
     argv: Vec<String>,
+    /// Said in the spawn's reply when the source is too large to save much.
+    pub(super) warning: Option<String>,
 }
 
 /// The pane `target` names, if `caller` may fork it: the reach of `ctl send`,
 /// a live claude pane, with a known session id.
 pub(super) fn source(
     windows: &[Window],
+    world: &atrium::vendors::AgentState,
     target: &str,
     caller: Option<AgentId>,
     privileged: bool,
@@ -44,9 +47,14 @@ pub(super) fn source(
         .session_id
         .clone()
         .ok_or_else(|| refuse("has no known session id"))?;
+    let warning = world
+        .context_tokens_for(Some(&session))
+        .and_then(atrium::cost::large_source)
+        .map(|why| format!("warning: pane {id} {why}"));
     Ok(Source {
         session,
         argv: pane.argv.clone(),
+        warning,
     })
 }
 

@@ -93,6 +93,61 @@ fn jstr(v: &str) -> String {
     Value::String(v.to_string()).to_string()
 }
 
+/// A shared pane that outgrew what saves by being forked is remarked on once,
+/// at its prompt, to its parent; a small one, and one that is not shared, never.
+#[test]
+fn a_shared_pane_that_grows_too_large_is_said_once() {
+    let path = std::env::temp_dir().join(format!("atrium-large-{}.jsonl", std::process::id()));
+    let grow = |tokens: u64| {
+        let line = format!(
+            r#"{{"type":"assistant","message":{{"id":"m","usage":{{"cache_read_input_tokens":{tokens}}}}}}}"#
+        );
+        std::fs::write(&path, line).unwrap();
+    };
+    let mut fx = Fx::new();
+    let (lead, _) = fx.agent_pane("lead", None);
+    let (id, token) = fx.agent_pane("scout", Some(lead));
+    pane_by_agent_mut(&mut fx.windows, id).unwrap().session_id = Some("s-1".to_string());
+    fx.world = atrium::vendors::AgentState::from_views(vec![atrium::vendors::SessionView {
+        id: "s-1".to_string(),
+        vendor: agsess::Vendor::ClaudeCode,
+        status: agsess::Status::WaitingPrompt,
+        awaiting_tool: false,
+        cwd: None,
+        first_seen_ms: 0,
+        last_ts_ms: None,
+        last_action: String::new(),
+        path: path.clone(),
+    }]);
+    let hello = as_pane(&token, r#""cmd":"hello","mod":"0.3.0","caps":["status"]"#);
+    fx.apply(&operators(&[]), &hello);
+    let report = |fx: &mut Fx, status: &str| {
+        let body = format!(r#""cmd":"report","status":"{status}""#);
+        fx.apply(&operators(&[]), &as_pane(&token, &body));
+        fx.log()
+            .iter()
+            .filter(|e| e.to_string().contains("large-source"))
+            .count()
+    };
+
+    grow(90_000);
+    assert_eq!(report(&mut fx, "waiting-prompt"), 0, "not shared");
+    pane_by_agent_mut(&mut fx.windows, id).unwrap().shared = true;
+    grow(40_000);
+    assert_eq!(report(&mut fx, "waiting-prompt"), 0, "small");
+    grow(90_000);
+    assert_eq!(report(&mut fx, "working"), 0, "mid-turn");
+    assert_eq!(report(&mut fx, "waiting-prompt"), 1);
+    assert_eq!(report(&mut fx, "waiting-prompt"), 1, "once");
+    assert!(fx
+        .log()
+        .iter()
+        .any(|e| e.to_string().contains("tokens=90000")));
+    assert!(fx.flash.as_ref().is_some_and(|(t, _)| t.contains("90K")));
+    assert_eq!(fx.queued_for(lead), 1, "its parent is told");
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn whoami_says_whether_the_pane_is_shared() {
     let mut fx = Fx::new();

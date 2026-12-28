@@ -698,6 +698,8 @@ pub struct ModState {
     /// Panes whose context crossed `respawn_at` and were flagged; cleared when
     /// the fill drops back under, so one crossing is one decision.
     respawn_flagged: HashSet<usize>,
+    /// Shared panes already said to be too large to fork cheaply.
+    large_source_said: HashSet<usize>,
     /// What each pane edited, by touch key ([`touch_key`]).
     touched: HashMap<usize, HashMap<String, Touch>>,
     /// Collision keys already announced; cleared when a key stops colliding,
@@ -917,6 +919,7 @@ impl ModState {
         self.lost_features.remove(&pane);
         self.failures.remove(&pane);
         self.respawn_flagged.remove(&pane);
+        self.large_source_said.remove(&pane);
         self.touched.remove(&pane);
         self.asks.remove(&pane);
         let replies = &self.replies;
@@ -1519,6 +1522,21 @@ impl ModState {
         }
         self.respawn_flagged.insert(pane);
         true
+    }
+
+    /// Is a shared pane, not yet said to be too large to fork cheaply, at its
+    /// prompt or idle? Its size is worth reading then.
+    pub fn may_size_source(&self, pane: usize, now_ms: u64) -> bool {
+        !self.large_source_said.contains(&pane)
+            && matches!(
+                self.status_for(pane, now_ms),
+                Some(ModStatus::WaitingPrompt) | Some(ModStatus::Idle)
+            )
+    }
+
+    /// The pane's size has been remarked on: once is enough until it restarts.
+    pub fn said_large_source(&mut self, pane: usize) {
+        self.large_source_said.insert(pane);
     }
 
     /// Lay the fresh reported statuses over a snapshot of the inferred ones, so

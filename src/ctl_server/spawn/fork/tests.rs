@@ -8,6 +8,7 @@ fn src(args: &[&str]) -> Source {
     Source {
         session: "s-1".to_string(),
         argv: v(args),
+        warning: None,
     }
 }
 
