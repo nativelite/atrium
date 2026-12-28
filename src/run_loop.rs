@@ -68,14 +68,16 @@ pub(crate) struct RunArgs<'a> {
     pub(crate) flash: Option<(String, Instant)>,
 }
 
-/// Raise `note` on the flash slot unless a note is already there. The first
-/// note wins: a warning already shown (a ctl channel that did not bind) is not
-/// overwritten by a lesser one raised after it (an identity that did not
-/// resolve).
+/// Raise `note` on the flash slot. Notes stack rather than replace: a note
+/// already up stays, and `note` is joined after it (`a · b`), so a warning is
+/// never overwritten by a later one. The joined note is stamped now, so it
+/// shows for its own full time.
 pub(crate) fn note_flash(flash: &mut Option<(String, Instant)>, note: String) {
-    if flash.is_none() {
-        *flash = Some((note, Instant::now()));
-    }
+    let joined = match flash.take() {
+        Some((earlier, _)) => format!("{earlier} \u{00B7} {note}"),
+        None => note,
+    };
+    *flash = Some((joined, Instant::now()));
 }
 
 /// Run one atrium session on `term` until it ends, and return the process's

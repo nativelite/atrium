@@ -85,7 +85,7 @@ fn a_note_fills_an_empty_flash_slot() {
 }
 
 #[test]
-fn a_lesser_note_does_not_overwrite_a_warning_already_shown() {
+fn a_later_note_joins_a_warning_already_up_and_drops_neither() {
     let mut flash = Some((
         "ctl channel disabled: address in use".to_string(),
         Instant::now(),
@@ -93,7 +93,19 @@ fn a_lesser_note_does_not_overwrite_a_warning_already_shown() {
     note_flash(&mut flash, "identity \"work\" unresolved".to_string());
     assert_eq!(
         flash.map(|(note, _)| note).as_deref(),
-        Some("ctl channel disabled: address in use"),
-        "the warning carried in from the bind stays"
+        Some("ctl channel disabled: address in use \u{00B7} identity \"work\" unresolved"),
+        "the bind warning stays and the later note is added after it"
+    );
+}
+
+#[test]
+fn a_note_joined_later_is_stamped_now() {
+    let old = Instant::now() - Duration::from_secs(30);
+    let mut flash = Some(("first".to_string(), old));
+    note_flash(&mut flash, "second".to_string());
+    let (_, at) = flash.expect("a note is up");
+    assert!(
+        at.elapsed() < Duration::from_secs(5),
+        "the joined note is fresh"
     );
 }

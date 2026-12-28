@@ -428,12 +428,12 @@ fn spawn_pane_as(
     let launch = if is_codex {
         let supported = codex_has_no_daemon(&command[0]);
         if !supported {
-            *flash = Some((
+            crate::run_loop::note_flash(
+                flash,
                 "codex has no --no-daemon (older than 0.157?): its commands may run \
                  without this pane's atrium ctl access"
                     .to_string(),
-                Instant::now(),
-            ));
+            );
         }
         let mut v = atrium::vendors::codex_daemonless(command, supported);
         // codex's hooks review is a startup screen no posture flag skips, and
@@ -442,12 +442,12 @@ fn spawn_pane_as(
         if mode != atrium::ctl::TrustMode::Off {
             let bypass = codex_has_bypass_hook_trust(&command[0]);
             if !bypass {
-                *flash = Some((
+                crate::run_loop::note_flash(
+                    flash,
                     "codex has no --dangerously-bypass-hook-trust (older than 0.163?): a pane \
                      with hooks codex has not reviewed stops at its review screen"
                         .to_string(),
-                    Instant::now(),
-                ));
+                );
             }
             v = atrium::vendors::codex_hooks_unreviewed(&v, bypass);
             // Certainty status without the mod (`atrium::codex_hooks`): in a
@@ -590,7 +590,7 @@ fn spawn_pane_as(
     if atrium::bind::is_claude_stem(&title) && atrium::modfiles::session_enabled() {
         let said = atrium::modfiles::launch_once(|| claude_version(&command[0]));
         if !said.is_empty() {
-            *flash = Some((said.join(" \u{00B7} "), Instant::now()));
+            crate::run_loop::note_flash(flash, said.join(" \u{00B7} "));
         }
         let installed = atrium::modfiles::installed_dir();
         let env = atrium::modfiles::pane_env(
@@ -876,7 +876,7 @@ fn ensure_folder_trust(
         atrium::trust::ensure_trusted_in(config_dir, &dir)
     };
     if let Err(e) = done {
-        *flash = Some((format!("folder-trust: {e}"), Instant::now()));
+        crate::run_loop::note_flash(flash, format!("folder-trust: {e}"));
     }
 }
 
@@ -895,13 +895,13 @@ fn warn_store_pwsh(mode: atrium::ctl::TrustMode, flash: &mut Option<(String, Ins
     let resolved = effective_command(&["pwsh".to_string()]);
     let path = std::path::Path::new(&resolved[0]);
     if atrium::vendors::is_store_pwsh(Some(path)) {
-        *flash = Some((
+        crate::run_loop::note_flash(
+            flash,
             "codex's sandbox can't start the Store PowerShell (pwsh in WindowsApps): \
              its commands will fail; install PowerShell 7 (winget install \
              Microsoft.PowerShell) ahead of it, or spawn codex with --mode skip"
                 .to_string(),
-            Instant::now(),
-        ));
+        );
     }
 }
 
@@ -957,12 +957,12 @@ fn codex_ctl_socket<'a>(
     if codex_has_network_proxy(program) {
         return Some(addr);
     }
-    *flash = Some((
+    crate::run_loop::note_flash(
+        flash,
         "codex has no network_proxy feature: its sandbox blocks atrium ctl in this \
          pane (update codex, or spawn it with --mode skip)"
             .to_string(),
-        Instant::now(),
-    ));
+    );
     None
 }
 
