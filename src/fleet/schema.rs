@@ -728,6 +728,11 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
         .and_then(|v| v.as_str())
         .ok_or_else(|| format!("fleet {fleet:?} agent #{idx}: missing string \"name\""))?
         .to_string();
+    if crate::operator::role_reserved(&name) {
+        return Err(format!(
+            "fleet {fleet:?} agent {name:?}: the name is reserved: \"operator\", \"operator:<name>\" and \"atrium\" (and anything that reads like them) name callers that are not panes"
+        ));
+    }
 
     let cmd_val = get("cmd")
         .ok_or_else(|| format!("fleet {fleet:?} agent {name:?}: missing \"cmd\" array"))?;

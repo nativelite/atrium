@@ -169,7 +169,7 @@ Each agent needs a **`name`** and a **`cmd`** (command plus args). Everything el
 
 | Field | Maps to | Meaning |
 | --- | --- | --- |
-| `name` | required | The agent's name in the roster. |
+| `name` | required | The agent's name in the roster. It becomes the pane's role, so it may not be `operator`, `operator:<name>` or `atrium` (or a look-alike of them, as `ctl spawn --role` refuses); the file is rejected naming the fleet and agent. |
 | `cmd` | required | Command and args, for example `["claude"]`. |
 | `identity` | `--identity` | Overrides the fleet-level `identity` for this agent. |
 | `cwd` | spawn directory | The agent is spawned here, so its `CLAUDE.md` auto-loads. Resolved relative to the fleet file's directory; absolute paths are used as-is. |
