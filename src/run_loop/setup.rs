@@ -25,6 +25,7 @@ impl<'a> RunState<'a> {
             ctl_listener,
             attention,
             canonical_topics,
+            flash,
         } = args;
         publish_policy(trust, allow_ctl, max_depth, &canonical_topics);
         let (out, rows, cols, size_watch) = take_screen(&host);
@@ -34,7 +35,7 @@ impl<'a> RunState<'a> {
         // (there is nothing to host); an identity-resolve failure is surfaced in the
         // bar and the pane spawns *without* the credential — never silently, and
         // never unauthenticated-without-saying-so (§7).
-        let mut flash: Option<(String, Instant)> = None;
+        let mut flash = carried_flash(flash, Instant::now());
         // Queue-until-idle deliveries for `ctl send` (flushed each tick).
         let pending_sends: Vec<PendingSend> = Vec::new();
         let (ctl_extra_allow, ctl_listener, ctl_audit) =
@@ -208,6 +209,16 @@ fn take_screen(host: &Host<'_>) -> (atrium::screen::Screen, u16, u16, atrium::sc
     (out, rows, cols, size_watch)
 }
 
+/// The note a caller carried into the loop, stamped as the loop takes it. Its
+/// time in the bar is from here: the spawns that raised it may have run for
+/// longer than the bar keeps a note (five seconds), and it must still be drawn.
+pub(crate) fn carried_flash(
+    carried: Option<(String, Instant)>,
+    now: Instant,
+) -> Option<(String, Instant)> {
+    carried.map(|(note, _)| (note, now))
+}
+
 /// ctl control channel (opt-in). Bind the endpoint and publish its address to
 /// the spawn path *before* the first pane is spawned, so every pane — the
 /// initial one included — is born with `ATRIUM_CTL`/`ATRIUM_PANE` in its
@@ -245,9 +256,7 @@ fn bind_ctl_channel(
             .filter(|p| !p.is_empty());
         let mut a = atrium::audit::Audit::new(atrium::audit::DEFAULT_CAP, path.as_deref());
         if let Some(err) = a.take_error() {
-            if flash.is_none() {
-                *flash = Some((format!("ctl audit: {err}"), Instant::now()));
-            }
+            super::note_flash(flash, format!("ctl audit: {err}"));
         }
         // The operators this session accepts (`--operator-token-file`), and
         // what each may do: on the record before the first request. Names and

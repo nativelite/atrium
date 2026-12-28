@@ -674,13 +674,6 @@ fn run_session(
         }
     };
 
-    // What the spawn flashed (an identity that did not resolve) has no bar to
-    // show on when headless: say it on stderr. Attached, unchanged.
-    if headless.is_some() {
-        if let Some((note, _)) = flash.take() {
-            crate::run_loop::stderr_line(&note);
-        }
-    }
     // New panes / splits opened later host a shell under the fleet's default
     // identity — a scratch pane in-role, not another copy of an agent.
     let scratch = vec![default_shell()];
@@ -722,6 +715,10 @@ fn run_session(
             // A fleet may declare a canonical topic vocabulary; when it does, the bus
             // runs strict. Absent ⇒ soft-gate.
             canonical_topics: fleet.topics.clone(),
+            // What the bind and the spawn flashed (a ctl bind that failed, an
+            // identity that did not resolve). The loop shows it in the bar, or on
+            // stderr when headless.
+            flash,
         },
     )
 }

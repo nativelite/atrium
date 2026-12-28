@@ -118,9 +118,7 @@ fn bind_ctl(flash: &mut Option<(String, Instant)>) -> Option<atrium::ipc::Listen
     match try_bind_ctl() {
         Ok(l) => Some(l),
         Err(why) => {
-            if flash.is_none() {
-                *flash = Some((format!("ctl channel disabled: {why}"), Instant::now()));
-            }
+            crate::run_loop::note_flash(flash, format!("ctl channel disabled: {why}"));
             None
         }
     }
@@ -811,6 +809,7 @@ fn launch() -> ExitCode {
             },
             // The default (non-fleet) path declares no topic vocabulary: soft-gate.
             canonical_topics: None,
+            flash: None,
         },
     )
 }

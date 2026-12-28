@@ -73,3 +73,68 @@ fn a_lost_ctl_channel_is_said_once_and_the_listener_let_go() {
     ctl_channel_lost(&mut listener, &mut held, &mut flash, &err);
     assert!(flash.is_none(), "said once");
 }
+
+#[test]
+fn a_note_fills_an_empty_flash_slot() {
+    let mut flash = None;
+    note_flash(&mut flash, "identity \"work\" unresolved".to_string());
+    assert_eq!(
+        flash.map(|(note, _)| note).as_deref(),
+        Some("identity \"work\" unresolved")
+    );
+}
+
+#[test]
+fn a_later_note_joins_a_warning_already_up_and_drops_neither() {
+    let mut flash = Some((
+        "ctl channel disabled: address in use".to_string(),
+        Instant::now(),
+    ));
+    note_flash(&mut flash, "identity \"work\" unresolved".to_string());
+    assert_eq!(
+        flash.map(|(note, _)| note).as_deref(),
+        Some("ctl channel disabled: address in use \u{00B7} identity \"work\" unresolved"),
+        "the bind warning stays and the later note is added after it"
+    );
+}
+
+#[test]
+fn a_note_joined_later_is_stamped_now() {
+    let old = Instant::now() - Duration::from_secs(30);
+    let mut flash = Some(("first".to_string(), old));
+    note_flash(&mut flash, "second".to_string());
+    let (_, at) = flash.expect("a note is up");
+    assert!(
+        at.elapsed() < Duration::from_secs(5),
+        "the joined note is fresh"
+    );
+}
+
+#[test]
+fn a_note_already_shown_is_not_repeated_but_is_restamped() {
+    let old = Instant::now() - Duration::from_secs(30);
+    let mut flash = Some(("ctl channel disabled: address in use".to_string(), old));
+    note_flash(
+        &mut flash,
+        "ctl channel disabled: address in use".to_string(),
+    );
+    let (text, at) = flash.expect("a note is up");
+    assert_eq!(text, "ctl channel disabled: address in use", "shown once");
+    assert!(
+        at.elapsed() < Duration::from_secs(5),
+        "restamped, so it shows again"
+    );
+}
+
+#[test]
+fn a_repeat_of_one_part_of_a_joined_note_is_not_appended() {
+    let mut flash = Some((
+        "codex has no network_proxy \u{00B7} identity \"work\" unresolved".to_string(),
+        Instant::now(),
+    ));
+    note_flash(&mut flash, "identity \"work\" unresolved".to_string());
+    assert_eq!(
+        flash.map(|(note, _)| note).as_deref(),
+        Some("codex has no network_proxy \u{00B7} identity \"work\" unresolved"),
+    );
+}

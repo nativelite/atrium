@@ -62,6 +62,32 @@ pub(crate) struct RunArgs<'a> {
     /// on declared topics); `None` ⇒ topics are soft-gated (a novel topic needs
     /// `--new`). The default, non-fleet path passes `None`.
     pub(crate) canonical_topics: Option<Vec<String>>,
+    /// A note the caller raised before the loop starts (a ctl bind that failed,
+    /// an identity that did not resolve while the first panes spawned). The
+    /// loop shows it in the bar, or on stderr when headless, like its own.
+    pub(crate) flash: Option<(String, Instant)>,
+}
+
+/// Raise `note` on the flash slot. Notes stack rather than replace: a note
+/// already up stays, and `note` is joined after it (`a · b`), so a warning is
+/// never overwritten by a later one. A note already among the joined ones is
+/// not repeated (agents sharing an identity raise the same note again), but it
+/// is still stamped now, so it shows for its own full time.
+pub(crate) fn note_flash(flash: &mut Option<(String, Instant)>, note: String) {
+    const SEP: &str = " \u{00B7} ";
+    let joined = match flash.take() {
+        Some((earlier, _)) => {
+            // Whole-segment match: a note may itself hold the separator.
+            let framed = format!("{SEP}{earlier}{SEP}");
+            if framed.contains(&format!("{SEP}{note}{SEP}")) {
+                earlier
+            } else {
+                format!("{earlier}{SEP}{note}")
+            }
+        }
+        None => note,
+    };
+    *flash = Some((joined, Instant::now()));
 }
 
 /// Run one atrium session on `term` until it ends, and return the process's
