@@ -256,6 +256,24 @@ fn agent_without_name_is_rejected() {
 }
 
 #[test]
+fn a_reserved_agent_name_is_rejected_naming_the_fleet_and_agent() {
+    // The names `ctl spawn --role` refuses: a fleet file must not hand a pane
+    // one of them, or the board and bus would read it as an operator's label.
+    for bad in ["operator", "operator:ops", "atrium", "Operator"] {
+        let t = format!(
+            r#"{{ "fleets": {{ "f": {{ "agents": [ {{ "name": "{bad}", "cmd": ["sh"] }} ] }} }} }}"#
+        );
+        let err = parse(&t).unwrap_err();
+        assert!(err.contains("\"f\""), "{bad}: {err}");
+        assert!(err.contains(&format!("agent {bad:?}")), "{bad}: {err}");
+        assert!(err.contains("reserved"), "{bad}: {err}");
+    }
+    // Ordinary look-alikes are fine.
+    let ok = r#"{ "fleets": { "f": { "agents": [ { "name": "operators", "cmd": ["sh"] } ] } } }"#;
+    assert!(parse(ok).is_ok());
+}
+
+#[test]
 fn empty_cmd_array_is_rejected() {
     let err = parse(r#"{ "fleets": { "f": { "agents": [ { "name": "a", "cmd": [] } ] } } }"#)
         .unwrap_err();
