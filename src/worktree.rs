@@ -572,6 +572,7 @@ mod tests {
             stuck_after: None,
             done_check: None,
             done_check_min: None,
+            record: None,
             budget_usd: None,
             budget_stop_after_min: None,
             context: None,

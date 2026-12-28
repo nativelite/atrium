@@ -115,6 +115,7 @@ The file is read **read-only**. atrium never writes it.
 | `budget_stop_after_min` | optional | With a budget: pause agents this many minutes after a limit is reached (`0` = at once). Absent, running agents go on. |
 | `stuck_after` | optional | Pause a claude agent that repeats a failing step this many times (3 to 20) with the same result, and tell its lead. **Off unless set.** See [Stuck agents](#stuck-agents). |
 | `done_check` | optional | A command atrium runs on an item's commit before the board says `DONE`, such as `"cargo test"`. **Off unless set.** Needs `allow_ctl` and a git repository. See [Proven done](#proven-done). |
+| `record` | optional | `true` keeps a record of each finished board item, for `atrium records`. **Off unless set.** Needs `allow_ctl`. See [Task records](#task-records). |
 | `done_check_min` | optional | How many minutes that command may take, 1 to 600 (default 30). |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
@@ -345,6 +346,56 @@ are used as they are on disk.
   the lead should go by the board.
 - One repository: the one you launched from. An item that has no commit there
   cannot be `DONE`; give it another status, such as `REVIEWED`.
+
+## Task records
+
+Off unless you set it. With it, atrium writes one line each time an agent says a
+board item is done, so you can see which model does which work well, and at what
+cost:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "record": true }
+```
+
+```console
+$ atrium records
+kind     model              items  passed  1st try  failed  unproven  $/passed  minutes
+docs     claude-haiku-5-5       9       8        7       1         0     $0.06        4
+fix      claude-haiku-5-5      12       7        4       4         1     $0.31       19
+fix      claude-sonnet-5-6     22      20       17       2         0     $0.44       11
+```
+
+- **passed** is never an agent's word. It means the fleet's
+  [`done_check`](#proven-done) passed, or a reviewer set `review=pass` on the
+  item. Without either, an item is `unproven`. `review=fail` counts as failed. A
+  review does not undo a check that failed.
+- **$/passed** has the cost of failed tries in it.
+- **kind** is the item's `kind` field; without one, the first word of a commit
+  message such as `fix: …`. Set it when the item is made, so like is compared with
+  like: `atrium ctl board set <item> kind=fix size=S`. `module` and `artifact`
+  are recorded too, if set.
+
+`atrium records --json` prints one object for each attempt, with tokens, commit
+size, the result of the attempt before it, and the fields above. `--path` prints
+where the file is: one per project, in atrium's state folder, readable by you
+alone. Delete it to start over.
+
+**What is counted.** An item's cost is all its agent spent since the last item it
+finished, subagents included, so nothing is counted twice and a respawn or
+`atrium recover` does not start it again. What follows from that:
+
+- An agent with two items open at once has the cost of both on whichever it
+  finishes first; `also_open` in the JSON says so.
+- What an agent spends after it said it was done goes to its next item. What a
+  lead spends on leading is on no item.
+- Minutes run from when the agent took the item up to when it said it was done,
+  waiting for you included.
+- Only claude agents' cost is known. A model atrium has no price for reads
+  `unknown`.
+
+**What is in it:** the item's name and the fields above, the agent's name, the
+commit id, and the figures. No prompts, code, file names or commit messages. Nothing is sent anywhere. The
+agents run as your user and could edit the file.
 
 ## Designate a lead
 

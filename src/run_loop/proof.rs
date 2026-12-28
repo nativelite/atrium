@@ -57,6 +57,8 @@ impl RunState<'_> {
             self.proof.running = None;
             if let Some((job, fields)) = self.mods.proof.settle(ticket, &verdict) {
                 self.board.set(&job.key, &fields, Some("atrium"), now);
+                let records = &mut self.mods.records;
+                records.verdict(&job.key, verdict.kind(), &verdict.how, "atrium", now);
                 self.proof_say(&job, &verdict);
             }
         }

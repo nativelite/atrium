@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a fresh checkout, and it passed. Until then it reads `CHECKING`; a failure
   reads `CHECK-FAILED` and goes to the agent and its lead. Only the fleet file
   sets the command. `done_check_min` limits how long it may take.
+- **Task records (off by default).** `"record": true` in a fleet writes a line each
+  time an agent finishes a board item: its model, cost, time, what kind of work it
+  was, and whether it passed. `atrium records` shows them by kind and model;
+  `--json` hands them to other tools. They stay on this machine and hold no
+  prompts, code or file names.
 
 ### Fixed
 - `atrium cost` priced a session as unknown when Claude Code had written a notice

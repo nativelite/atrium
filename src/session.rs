@@ -171,6 +171,8 @@ pub struct Snapshot {
     pub policy: Option<PolicyRecord>,
     /// The budget and what was spent of it; `None` when none was ever set.
     pub budget: Option<crate::budget::Book>,
+    /// The task records' place; `None` when nothing is recorded.
+    pub records: Option<crate::records::Book>,
     /// Ownership and lifecycle; empty on a v1 snapshot.
     pub meta: SessionMeta,
 }
@@ -241,6 +243,7 @@ pub fn capture(
             .collect(),
         policy,
         budget: crate::budget::session_book(),
+        records: crate::records::session(),
         meta: SessionMeta::default(),
     }
 }
@@ -382,6 +385,10 @@ fn snapshot_to_json(s: &Snapshot) -> Value {
         (
             "budget".to_string(),
             s.budget.as_ref().map_or(Value::Null, |b| b.to_json()),
+        ),
+        (
+            "records".to_string(),
+            s.records.as_ref().map_or(Value::Null, |r| r.to_json()),
         ),
         ("meta".to_string(), meta_to_json(&s.meta)),
     ])
@@ -661,6 +668,7 @@ fn snapshot_from_json(v: &Value) -> Option<Snapshot> {
             None | Some(Value::Null) => None,
             Some(b) => Some(crate::budget::Book::from_json(b)?),
         },
+        records: get(o, "records").and_then(crate::records::Book::from_json),
         meta: meta_from_json(get(o, "meta")),
     })
 }

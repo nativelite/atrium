@@ -237,6 +237,29 @@ fn a_board_item_is_not_done_on_an_agents_word_and_is_kept_while_checked() {
     assert!(said.contains("WIP"), "{said}");
 }
 
+/// The board tells the task records who took an item up and who finished it.
+#[test]
+fn a_finished_board_item_is_put_on_record_when_that_is_on() {
+    let mut fx = Fx::new();
+    let (_, dev) = fx.agent_pane("dev", None);
+    let ops = operators(&[]);
+    let set = |f: &str| format!(r#""cmd":"board","op":"set","key":"m1","fields":{{{f}}}"#);
+    let done = set(r#""status":"DONE""#);
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, &done))));
+    assert!(fx.mods.records.take().0.is_empty(), "off");
+    assert!(fx.board.del("m1"));
+    let book = atrium::records::Book::new("r".to_string());
+    fx.mods.records = atrium::records::Recorder::new(Some(book));
+    fx.mods.records.seen("dev", "claude", None, 1);
+    let claim = r#""cmd":"board","op":"claim","key":"m1""#;
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, claim))));
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, &done))));
+    let (claims, _) = fx.mods.records.take();
+    assert_eq!((claims.len(), claims[0].agent.as_str()), (1, "dev"));
+    // From the claim, not from when the pane was first seen.
+    assert!(claims[0].took_ms.unwrap() < 60_000);
+}
+
 /// A shared pane that outgrew what saves by being forked is remarked on once,
 /// at its prompt, to its parent; a small one, and one that is not shared, never.
 #[test]

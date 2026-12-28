@@ -11,6 +11,8 @@ mod budget;
 mod host;
 mod keys;
 mod proof;
+mod records;
+pub(crate) use records::file as records_file;
 mod resize;
 mod setup;
 mod stuck;
@@ -141,6 +143,7 @@ struct RunState<'a> {
     budget: budget::Watch,
     stuck: stuck::Watch,
     proof: proof::Watch,
+    records: records::Watch,
     /// Claude Code's own teams led from this session's panes: refreshed in
     /// [`RunState::refresh_agents`] while the overview is up, read by the
     /// overview's paint.
@@ -273,6 +276,8 @@ impl RunState<'_> {
         self.stuck_tick();
 
         self.proof_tick();
+
+        self.records_tick();
 
         self.resync_screen();
 

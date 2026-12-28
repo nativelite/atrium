@@ -697,6 +697,8 @@ pub struct ModState {
     pub budget: crate::budget::Budget,
     /// The checks that make a board item DONE ([`crate::proof`]).
     pub proof: crate::proof::Proofs,
+    /// What finished board items leave on record ([`crate::records`]).
+    pub records: crate::records::Recorder,
     /// Panes paused as stuck ([`crate::stuck`]): bus wakes wait, a send does not.
     pub waiting_for_direction: HashSet<usize>,
     /// Panes atrium sent an Esc. Claude Code then holds what a mod submits until

@@ -770,3 +770,17 @@ fn done_check_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
         assert!(err.contains("done_check"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn records_are_off_unless_asked_for() {
+    let with = |key: &str| {
+        let text = format!(
+            r#"{{ "fleets": {{ "a": {{ {key} "agents": [{{ "name": "x", "cmd": ["claude"] }}] }} }} }}"#
+        );
+        parse(&text).map(|f| f.get("a").unwrap().record)
+    };
+    assert_eq!(with("").unwrap(), None);
+    assert_eq!(with(r#""record": true,"#).unwrap(), Some(true));
+    let err = with(r#""record": "yes","#).unwrap_err();
+    assert!(err.contains("true or false"), "{err}");
+}

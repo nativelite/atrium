@@ -5,13 +5,15 @@ use super::RunState;
 use crate::*;
 
 impl RunState<'_> {
-    pub(super) fn teardown(self) -> ExitCode {
+    pub(super) fn teardown(mut self) -> ExitCode {
+        self.records_flush();
         let RunState {
             host: _,
             mods: _,
             budget: _,
             stuck: _,
             proof,
+            records: _,
             teams: _,
             attention: _,
             ask: _,

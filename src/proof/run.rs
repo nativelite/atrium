@@ -20,7 +20,7 @@ const LAST_CHARS: usize = 440;
 const DIR: &str = ".checks";
 
 /// `git` in `dir`: no hooks, and no environment that points it elsewhere.
-fn git(dir: &Path) -> Command {
+pub(crate) fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir);
     c.args(["-c", "core.hooksPath=/nonexistent", "-c", "core.fsmonitor="]);

@@ -46,6 +46,7 @@ mod pane_keys;
 mod pane_spawn;
 mod panels;
 mod prompt;
+mod records_cli;
 mod recover;
 mod renderer;
 mod run_loop;
@@ -404,7 +405,7 @@ mod nested_cap_tests {
 fn offers_mod(args: &[String]) -> bool {
     let wants_help = |rest: &[String]| rest.iter().any(|a| atrium::help::wants(a));
     match args.first().map(String::as_str) {
-        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "cost" | "reap") => false,
+        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "cost" | "records" | "reap") => false,
         Some("recover") => !wants_help(&args[1..]) && !args.iter().any(|a| a == "--list"),
         Some("fleet") => {
             args.get(1).map(String::as_str) == Some("up")
@@ -555,6 +556,9 @@ fn launch() -> ExitCode {
     // `atrium cost …` reads transcripts and nothing else: it hosts nothing.
     if args.first().map(String::as_str) == Some("cost") {
         return cost_cmd(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("records") {
+        return records_cli::records_cmd(&args[1..]);
     }
     // `atrium config …`: where the user-global config lives, and a starter
     // file. Before the config is loaded, since `init` is how one comes to exist.

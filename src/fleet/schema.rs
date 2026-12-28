@@ -109,6 +109,8 @@ pub struct Fleet {
     pub done_check: Option<String>,
     /// `done_check_min`: how many minutes it may take.
     pub done_check_min: Option<u64>,
+    /// `record`: keep a record of each finished board item ([`crate::records`]).
+    pub record: Option<bool>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
     /// context injection; present → [`crate::context::parse_block`] resolves the
     /// provider and share level tolerantly (unknown values warn to stderr and
@@ -493,6 +495,13 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         ),
         None => None,
     };
+    let record = match get("record") {
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| format!("fleet {name:?}: \"record\" must be true or false"))?,
+        ),
+        None => None,
+    };
     let done_check_min = match get("done_check_min") {
         Some(_) if done_check.is_none() => {
             return Err(format!(
@@ -669,6 +678,7 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         stuck_after,
         done_check,
         done_check_min,
+        record,
         identity,
         context,
         topics,

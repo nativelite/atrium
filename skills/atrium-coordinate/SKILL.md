@@ -55,7 +55,8 @@ on-disk state; concurrency; and anything its own tests cannot exercise. Items
 like that always get their own review, even when small.
 
 Record the size and why on the board, so a wrong size shows:
-`atrium ctl board set <item> size=M why="3 files, new ctl verb"`. Tell every
+`atrium ctl board set <item> kind=feature size=M why="3 files, new ctl verb"`
+(`kind`: feature, fix, test, docs, refactor; `atrium records` compares models by it). Tell every
 teammate: if the item turns out bigger than sized, stop, checkpoint what is done,
 and `bus pub <topic> --decision --to lead item=<item> msg="bigger than M: <why>"`
 so you can re-split it. Do not push on.

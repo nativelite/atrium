@@ -139,9 +139,9 @@ fn response_of(line: &str) -> Option<(Option<String>, Response)> {
     ))
 }
 
-/// Read one transcript (JSONL). A response spans several lines repeating its
+/// A transcript's responses (JSONL). One spans several lines repeating its
 /// `message.id`: each id counts once, by its last line.
-pub fn read_transcript(file: &str, text: &str) -> Session {
+fn responses(text: &str) -> Vec<Response> {
     let mut responses: Vec<Response> = Vec::new();
     let mut by_id = std::collections::HashMap::new();
     for (id, response) in text.lines().filter_map(response_of) {
@@ -155,6 +155,63 @@ pub fn read_transcript(file: &str, text: &str) -> Session {
             }
         }
     }
+    responses
+}
+
+/// Part of what a session spent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Part {
+    /// By model, and what each wrote and read.
+    pub models: std::collections::BTreeMap<String, Tokens>,
+}
+
+impl Part {
+    pub fn add(&mut self, other: &Part) {
+        for (m, t) in &other.models {
+            self.models.entry(m.clone()).or_default().add(t);
+        }
+    }
+
+    pub fn tokens(&self) -> Tokens {
+        let mut sum = Tokens::default();
+        self.models.values().for_each(|t| sum.add(t));
+        sum
+    }
+
+    /// The model that wrote the most.
+    pub fn main_model(&self) -> Option<&str> {
+        let most = self.models.iter().max_by_key(|(_, t)| t.output);
+        most.map(|(m, _)| m.as_str())
+    }
+
+    /// `None` when any of its models has no price.
+    pub fn usd(&self) -> Option<f64> {
+        self.models
+            .iter()
+            .try_fold(0.0, |sum, (m, t)| Some(sum + t.usd(&price(m)?)))
+    }
+}
+
+/// What a transcript's own responses after its first `skip` spent, how many it
+/// has (the `skip` for the next reading), and the model of its last.
+pub fn after(text: &str, skip: u64) -> (Part, u64, Option<String>) {
+    let mut part = Part::default();
+    let (mut count, mut last) = (0, None);
+    for r in responses(text).into_iter().filter(|r| !r.inherited) {
+        count += 1;
+        if r.tokens == Tokens::default() {
+            continue;
+        }
+        last = Some(r.model.clone());
+        if count > skip {
+            part.models.entry(r.model).or_default().add(&r.tokens);
+        }
+    }
+    (part, count, last)
+}
+
+/// Read one transcript.
+pub fn read_transcript(file: &str, text: &str) -> Session {
     let mut s = Session {
         file: file.to_string(),
         models: Vec::new(),
@@ -163,7 +220,7 @@ pub fn read_transcript(file: &str, text: &str) -> Session {
         tokens: Tokens::default(),
         usd: Some(0.0),
     };
-    for r in responses {
+    for r in responses(text) {
         if r.inherited {
             s.inherited_requests += 1;
             continue;
@@ -472,6 +529,30 @@ mod tests {
         let t = table(&both);
         assert_eq!(t.lines().count(), 4, "{t}");
         assert!(t.lines().last().unwrap().ends_with("unknown"), "{t}");
+    }
+
+    #[test]
+    fn a_part_is_what_came_after_the_last_reading() {
+        let usage = r#"{"input_tokens":1000000}"#;
+        let copied = r#","session_id":"p","sessionId":"c""#;
+        let mut text = [
+            line("a", OPUS, usage, copied),
+            line("b", OPUS, usage, ""),
+            line("b", OPUS, usage, ""),
+        ]
+        .join("\n");
+        let (first, seen, _) = after(&text, 0);
+        assert_eq!((first.usd(), seen), (Some(4.0), 1));
+        text.push_str(&format!(
+            "\n{}\n{}",
+            line("c", "claude-sonnet-5-6", r#"{"output_tokens":7}"#, ""),
+            line("d", OPUS, usage, "")
+        ));
+        let (second, seen, _) = after(&text, seen);
+        assert_eq!((second.tokens().input, seen), (1_000_000, 3));
+        assert_eq!(second.main_model(), Some("claude-sonnet-5-6"));
+        let last = Some(OPUS.to_string());
+        assert_eq!(after(&text, seen), (Part::default(), 3, last));
     }
 
     #[test]

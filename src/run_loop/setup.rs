@@ -96,6 +96,7 @@ impl<'a> RunState<'a> {
             atrium::budget::session_book().unwrap_or_default(),
         );
         mods.proof = atrium::proof::Proofs::new(atrium::proof::session());
+        mods.records = atrium::records::Recorder::new(atrium::records::session());
         Ok(RunState {
             host,
             out,
@@ -138,6 +139,7 @@ impl<'a> RunState<'a> {
             quit_armed: None,
             mods,
             proof: Default::default(),
+            records: Default::default(),
             budget: Default::default(),
             stuck: super::stuck::Watch::new(atrium::stuck::session_after()),
             teams: atrium::claude_teams::TeamWatch::new(),

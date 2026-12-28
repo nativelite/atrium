@@ -43,6 +43,7 @@ families:  atrium fleet --help     saved rosters: up, init, ls, clean
            atrium attach --help    a terminal on a fleet started --headless --attachable
            atrium config --help    the user-global config.json
            atrium cost --help      what claude sessions spent, from their transcripts
+           atrium records          what this project's fleets finished, by kind and model
            atrium mod --help       the plugin a claude pane loads: install, status
            atrium recover --help   restore this project's last session
            atrium reap             clean up orphaned pane groups, then exit
@@ -213,6 +214,19 @@ usage: atrium cost <file>... [--json]    what claude sessions spent, from their 
 
 Needs no running session. Responses a forked session copied from its parent are counted as
 inherited and left out of every total. A model with no known price makes usd unknown (null).
+";
+
+/// `atrium records --help`.
+pub const RECORDS: &str = "\
+usage: atrium records [--json | --path]    what this project's fleets finished, by kind and model
+
+  (nothing)   a table: items, how many passed, on the first try, dollars for one that passed
+              (its failed tries included), and the minutes a middling item took
+  --json      one object a line for each time an agent said an item was done
+  --path      where the file is; delete it to start over
+
+Written by a fleet with \"record\": true, for the folder it was started in. An item passed when
+atrium's own done_check did, or a reviewer set review=pass; until then it is unproven.
 ";
 
 /// `atrium config --help`.
@@ -449,6 +463,7 @@ mod tests {
             "ctl",
             "config",
             "cost",
+            "records",
             "recover",
             "reap",
         ] {
@@ -467,6 +482,7 @@ mod tests {
             FLEET.to_string(),
             CONFIG.to_string(),
             COST.to_string(),
+            RECORDS.to_string(),
             RECOVER.to_string(),
             REAP.to_string(),
         ] {

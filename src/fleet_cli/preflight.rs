@@ -374,6 +374,12 @@ pub(super) fn banner_lines(launch: &FleetLaunch, facts: &BannerFacts) -> Vec<Str
                 .push("done_check needs a git repository here: no board item can be DONE".into());
         }
     }
+    if fleet.record == Some(true) {
+        out.push(format!("atrium fleet: {}", atrium::records::TERMS));
+        if !launch.allow_ctl {
+            warnings.push("record does nothing without allow_ctl: there is no board".into());
+        }
+    }
     let codex: Vec<String> = fleet
         .agents
         .iter()

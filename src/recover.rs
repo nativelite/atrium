@@ -416,6 +416,10 @@ fn plan_resume(
         notice.push_str("\n  ");
         notice.push_str(&line);
     }
+    if snap.records.is_some() {
+        notice.push_str("\n  ");
+        notice.push_str(atrium::records::TERMS);
+    }
     if let Some(line) = source.and_then(sidecar_summary) {
         notice.push('\n');
         notice.push_str(&line);
@@ -702,6 +706,7 @@ fn resume_session(
     if let Some(book) = snap.budget.clone() {
         atrium::budget::set_session_book(book);
     }
+    atrium::records::set_session(snap.records.clone());
     // Re-install the session guards BEFORE any pane spawns, in the same order
     // `fleet up` does: the deny list and memory ceiling are read at each spawn,
     // and the compile pool must exist before the first agent inherits it.

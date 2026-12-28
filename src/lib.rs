@@ -51,6 +51,7 @@ pub mod operator;
 pub mod orphan;
 pub mod proof;
 pub mod reap;
+pub mod records;
 pub mod resolve;
 pub mod resources;
 pub mod screen;

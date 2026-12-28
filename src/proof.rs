@@ -109,6 +109,22 @@ pub struct Verdict {
     pub last: String,
 }
 
+impl Verdict {
+    /// In a word, for the task records. `CheckNotRun`: nothing was learnt of the
+    /// work, the check itself could not run.
+    pub fn kind(&self) -> &'static str {
+        if self.passed {
+            "accept"
+        } else if self.how.starts_with("took longer") {
+            "TimedOut"
+        } else if self.how.starts_with("exit ") || self.how.starts_with("killed ") {
+            "CheckFailed"
+        } else {
+            "CheckNotRun"
+        }
+    }
+}
+
 pub type Fields = Vec<(String, String)>;
 
 fn field(k: &str, v: &str) -> (String, String) {

@@ -1825,7 +1825,12 @@ fn board(
                 Ok(fields) => fields,
                 Err(why) => return ctl::reply_err(&why),
             };
-            let e = board.set(&key, &fields, Some(by), agsess::sessions::now_ms());
+            let proven = proof.check().is_some();
+            let now = agsess::sessions::now_ms();
+            let was = board.get(&key).cloned();
+            let e = board.set(&key, &fields, Some(by), now);
+            let records = &mut cx.mods.records;
+            records.wrote(&key, (was.as_ref(), &e), by, proven, now);
             ctl::reply_board_entry(&key, Some(atrium::board::entry_to_value(&e)))
         }
         ctl::BoardOp::Get { key } => {
@@ -1836,6 +1841,7 @@ fn board(
         ctl::BoardOp::Del { key } => {
             let deleted = board.del(&key);
             cx.mods.proof.forget(&key);
+            cx.mods.records.forget(&key);
             ctl::reply_board_del(&key, deleted)
         }
         ctl::BoardOp::Claim { key, ttl_ms } => {
@@ -1859,6 +1865,9 @@ fn board(
             }
             let renewed = mine && was.as_ref().is_some_and(|e| now < e.lease_ms);
             let mut outcome = board.claim(&key, owner, ttl, now);
+            if matches!(outcome, atrium::board::Claim::Granted(_)) {
+                cx.mods.records.took_up(&key, owner, now);
+            }
             if let (atrium::board::Claim::Granted(e), false) = (&mut outcome, renewed) {
                 if let Some(fields) = cx.mods.proof.claimed(was.as_ref()) {
                     let lease = e.lease_ms;
