@@ -2,6 +2,19 @@
 
 use json::Value;
 
+/// A `screen` reply as the screen itself, and under it what `press` needs.
+pub(super) fn render_screen(reply: &str) -> Option<String> {
+    let v = json::parse(reply).ok()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str);
+    let pane = v.get("pane").and_then(Value::as_i64)?;
+    Some(format!(
+        "{}\n\n[pane {pane}: {} · seen {}]",
+        text("screen")?,
+        text("status").unwrap_or("no status"),
+        text("seen")?
+    ))
+}
+
 /// Render a `board` reply as a human view: one line per entry, the `status`
 /// field colored (when `color` is true), `http(s)` values as OSC-8 clickable
 /// links, and the writer dim in parens. `None` if the reply isn't a board

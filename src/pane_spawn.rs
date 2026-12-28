@@ -365,6 +365,7 @@ pub(crate) fn spawn_hold_pane(id: usize, rows: u16, cols: u16) -> std::io::Resul
         title: atrium::tmux_shim::HOLD_TITLE.to_string(),
         activity: false,
         last_activity: std::time::Instant::now(),
+        pressed: None,
         draft: atrium::deliver::Draft::default(),
         exited: false,
         session_id: None,
@@ -670,6 +671,7 @@ fn spawn_pane_as(
         // A fresh pane is "active" (idle 0) until proven idle; stamped forward on
         // every output byte in the run loop.
         last_activity: std::time::Instant::now(),
+        pressed: None,
         draft: atrium::deliver::Draft::default(),
         exited: false,
         session_id,

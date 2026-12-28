@@ -124,6 +124,11 @@ pub enum Cmd {
     /// A ticket to attach a terminal to this session (`atrium attach`, W5):
     /// an operator's verb only, in a session started `--attachable`.
     Attach(AttachReq),
+    /// What a pane's screen shows.
+    Screen(ScreenReq),
+    /// One key into an agent's pane, to answer what its screen asks: an
+    /// operator's verb only, and only for the screen it saw.
+    Press(PressReq),
 }
 
 /// An `inbox` request's payload.
@@ -152,6 +157,27 @@ pub struct AskedReq {
     /// The ask's id, as the `ask` reply named it.
     pub id: u64,
 }
+
+/// A `screen` request's payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenReq {
+    /// Pane id (numeric) or role label.
+    pub target: String,
+}
+
+/// A `press` request's payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PressReq {
+    pub target: String,
+    /// One of [`PRESS_KEYS`].
+    pub key: String,
+    /// The `seen` of the `screen` reply this answers.
+    pub seen: String,
+}
+
+/// What `press` says of a key it does not take.
+pub const PRESS_KEYS: &str =
+    "press takes one key: 1 to 9, y, n, enter, esc, up, down, tab or space";
 
 /// An `attach` request's payload: what the client says of itself, for the
 /// audit log and for a later refusal ("attached by …"). Neither is trusted
@@ -211,6 +237,10 @@ impl Cmd {
             Cmd::Ping | Cmd::Metrics => true,
             // A ticket opens a terminal that types as the person at it.
             Cmd::Attach(_) => false,
+            // A screen holds the work and what is asked about it: for a
+            // token-matched caller, over its own subtree.
+            Cmd::Screen(_) => false,
+            Cmd::Press(_) => false,
             Cmd::Board(op) => match op {
                 BoardOp::Get { .. } | BoardOp::List => true,
                 BoardOp::Set { .. }
@@ -421,6 +451,11 @@ impl Cmd {
             Cmd::Attach(a) => (
                 "attach",
                 crate::attach::describe_client("client", a.pid, a.tty.as_deref()),
+            ),
+            Cmd::Screen(r) => ("screen", format!("target={}", f(&r.target))),
+            Cmd::Press(r) => (
+                "press",
+                format!("target={} key={}", f(&r.target), f(&r.key)),
             ),
         }
     }
@@ -1150,6 +1185,24 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             refuse_target(&v, "inbox")?;
             let wait = v.get("wait").and_then(Value::as_bool).unwrap_or(false);
             Cmd::Inbox(InboxReq { wait })
+        }
+        Some(verb @ ("screen" | "press")) => {
+            let text = |k: &str| {
+                let found = v.get(k).and_then(Value::as_str);
+                found
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("{verb} needs a {k}"))
+            };
+            let target = text("target")?;
+            if verb == "screen" {
+                Cmd::Screen(ScreenReq { target })
+            } else {
+                Cmd::Press(PressReq {
+                    target,
+                    key: text("key")?,
+                    seen: text("seen")?,
+                })
+            }
         }
         Some("answer") => {
             let target = v

@@ -7,6 +7,7 @@ mod dispatch;
 mod panes;
 mod reply;
 mod respawn;
+mod screen;
 mod sends;
 mod spawn;
 mod wake;
@@ -25,5 +26,6 @@ pub(crate) use panes::{
     pane_by_agent_mut, pane_label, status_label,
 };
 pub(crate) use reply::truncate;
+pub(crate) use screen::dialog_on_screen;
 pub(crate) use sends::screen_has;
 pub(crate) use sends::{flush_sends, tell, PendingSend};

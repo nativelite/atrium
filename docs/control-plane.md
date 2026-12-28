@@ -89,6 +89,8 @@ Targets are a pane **id** (its numeric agent id) or a **role** label (`dev_1`); 
 | `atrium ctl wait <target> [--for answer\|idle\|exit] [--timeout <s>] [--after <seq>]` | Poll until the pane has an answer newer than `seq`, is at its prompt, or is gone. A client-side loop over `answer`/`status`; an empty poll leaves no audit row. | the last `answer`/`status` reply, or `{"ok":false,"err":"timeout after 300s …"}` |
 | `atrium ctl ask <target> [--timeout <s>] <question…>` | Ask a pane a question **without interrupting it**: the question is queued, the pane's mod takes it with its inbox and answers from a fork of the pane's own context (one tool-less completion over its transcript, which never leaves the pane), and the reply comes back over `report`. Subtree-scoped like `send`; the target's mod must have declared `ask`. The client polls `asked` for the reply (default 120 s, at most 600). | `{"ok":true,"pane":3,"id":7,"reply":"Running the filter tests; nothing blocks me."}` or `{"ok":false,"err":"timeout after 120s …; read it later with atrium ctl asked 3 7"}` |
 | `atrium ctl asked <target> <id>` | The reply to an earlier ask, once given (`null` while pending); readable by the asker's subtree for ten minutes, and by the parent after the pane exited. | `{"ok":true,"pane":3,"id":7,"reply":"…"}` |
+| `atrium ctl screen <target>` | What a pane's screen shows now, as text, with its status and a name for it (`seen`). Subtree-scoped like `answer`; never without a credential. | `{"ok":true,"pane":3,"status":"waiting-approval","seen":"405ab9f95138283b","screen":"…Do you want to proceed?\n > 1. Yes…"}` (without `--json`: the screen, then `[pane 3: waiting-approval · seen 405ab9f95138283b]`) |
+| `atrium ctl press <target> <key> --seen <name>` | One key into an agent's pane, to answer the prompt on it: `1` to `9`, `y`, `n`, `enter`, `esc`, `up`, `down`, `tab` or `space`. **An operator's only**, refused for every pane. See [Answering a prompt from outside](#answering-a-prompt-from-outside). | `{"ok":true,"pane":3,"pressed":"1"}` |
 | `atrium ctl who <path>` | Which panes edited a file, from their mods' `touched` reports: the pane, its role, when it first and last touched the file, and whether it is still here. `path` is the real path, or one relative to a worktree (`src/x.rs` finds the file in every worktree), or a trailing part of either. Subtree-scoped like `status`: a token-matched caller sees the panes in its own tree, the operator all of them. | `{"ok":true,"path":"src/x.rs","panes":[{"pane":2,"role":"dev_1","key":"src/x.rs","path":"/w/a/src/x.rs","first_ms":…,"last_ms":…,"live":true}]}` |
 
 ### What a pane's request is held to
@@ -320,13 +322,35 @@ No error prints a token, and none prints a `name` from the file either: an entry
 | `bus pub`, `bus resolve` | Publish (signed `operator:<name>`) and resolve decisions. The event wakes the agent panes subscribed to its topic; a pane it only addresses with `--to` is woken when the entry also names `send`. No wake is typed into a pane that is not an agent's. |
 | `bus relay` | Publish an event carried in from another session, with its origin and hop: what `atrium bridge` uses. Sent as `remote:<origin>`, woken like `bus pub`. Not implied by `bus pub`. See [Bridging sessions](#bridging-sessions-atrium-bridge). |
 | `attach` | A one-time ticket to open a terminal on the session (`atrium attach`), which then types as the person at it. Only in a session started `--headless --attachable`; refused while somebody is attached. See [Attaching a terminal](#attaching-a-terminal-atrium-attach). |
-| `answer`, `asked`, `who` | **Model output**: a pane's last answer, the reply to an ask, which panes edited a file. For any pane. Name them only for a caller that should read what the models wrote. |
+| `press` | One key into any agent's pane, to answer the prompt its `screen` showed: it approves what an agent asked to do. See [Answering a prompt from outside](#answering-a-prompt-from-outside). |
+| `answer`, `asked`, `who`, `screen` | **Model output**: a pane's last answer, the reply to an ask, which panes edited a file, what a pane's screen shows. For any pane. Name them only for a caller that should read what the models wrote. |
 | `audit` | The whole audit log. |
 | `list`, `status`, `board get`, `board list`, `bus feed`, `bus topics`, `bus resolutions`, `ping`, `metrics` | The reads the endpoint serves to any caller. An operator gets them whether or not its entry names them, exactly as a caller with no token does. An entry with no verbs at all still has them. |
 
 Nothing is granted by default and there is no wildcard: a write the entry does not name is refused. `audit` is a read with two views: named, it is the whole log; not named, it is the empty list a caller with no credential gets.
 
 Six verbs are about the calling pane and are refused for every operator, and naming one in the file is a startup error: `hello`, `report` and `whoami` (an operator is not a pane and has no mod), `inbox` (nothing is queued for an operator), `bus sub` and `bus unsub` (a subscription wakes the subscribing pane; an operator reads the bus with `bus feed`).
+
+### Answering a prompt from outside
+
+An agent in a session with no terminal can still stop for a permission. `atrium ctl status` then says `waiting-approval`, and an operator whose entry names `screen` and `press` answers it:
+
+```console
+$ atrium ctl --operator-token-file ops.json screen dev
+ Do you want to proceed?
+ > 1. Yes
+   2. No
+
+[pane 3: waiting-approval · seen 405ab9f95138283b]
+$ atrium ctl --operator-token-file ops.json press dev 1 --seen 405ab9f95138283b
+{"ok":true,"pane":3,"pressed":"1"}
+```
+
+- **No agent may press**, not even a lead for its worker. The prompt is what holds an agent to its mode; it waits for a person. A lead can read its worker's screen and post what is asked with `bus pub --decision`.
+- **The key is for the screen that was seen.** `--seen` is refused once the screen shows anything else, and after one key: look again for the next. So an answer meant for one prompt is not given to another that came up in between. A key is also refused within a second of the last one.
+- **Keys, not text.** Nothing else is taken, Shift+Tab (which changes the agent's mode) included, and only an agent's pane is typed into.
+- Every press is in the audit log under the operator's name, with the pane and the key, though not with what was approved.
+- The token file is as strong as what it names. atrium's panes run as the same user and can read a file that user can: give an entry `press` only if you would let whoever reads that file approve for you.
 
 ### Where an operator's text may land
 

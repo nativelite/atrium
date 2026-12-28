@@ -211,6 +211,11 @@ reads it, and `atrium ctl wait <role> --for answer` waits for a new one. Prefer
 the bus wake and the board for checkpoints; use `wait` when you genuinely have
 nothing else to do until one teammate finishes.
 
+A teammate whose status is `waiting-approval` has stopped at a prompt that waits
+for a person. `atrium ctl screen <role>` shows it. You cannot answer it (`press`
+is an operator's): tell the human what is asked, with `bus pub work --decision`,
+and give the teammate's other work to somebody else meanwhile.
+
 A teammate's `bus pub` on a topic you subscribed to, or addressed `--to` you, is
 typed into your pane once you are idle, as one line starting `[atrium bus #` —
 you do not poll for it. Read the checkpoint it names (`board get <item>`,

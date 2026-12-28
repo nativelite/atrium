@@ -24,6 +24,8 @@ pub(crate) struct Pane {
     /// splitting the overloaded "idle" into busy vs. genuinely-stale. Monotonic so
     /// an NTP step can't make idle jump or go negative. Initialized at spawn.
     pub(crate) last_activity: std::time::Instant,
+    /// How many keys `ctl press` has put in here, and when it put the last.
+    pub(crate) pressed: Option<(u64, std::time::Instant)>,
     /// Unsent human input in this pane's prompt, inferred from forwarded keys. A
     /// queued `ctl send` waits while it holds, so a delivery is never spliced
     /// onto — and submitted with — what the human is typing.

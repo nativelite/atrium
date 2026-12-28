@@ -595,3 +595,87 @@ fn ctrl_break_ends_a_headless_fleet_through_the_teardown() {
     lab.touch("stop-one");
     lab.touch("stop-two");
 }
+
+/// An agent that stops for permission with no terminal to show it on: an operator
+/// reads the prompt and answers it, and the answer is not taken for the next one.
+#[cfg(unix)]
+#[test]
+fn an_operator_answers_an_agents_prompt_in_a_headless_fleet() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = Lab::new("press", "");
+    let file = |name: &str, text: String, mode: u32| {
+        let path = lab.dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    // Two prompts, one after the other; each key it reads is kept.
+    let claude = file(
+        "claude",
+        "#!/bin/sh\nd=$(dirname \"$0\")\n\"$ATRIUM_TEST_EXE\" ctl report status=working\nstty -icanon -echo\nfor what in 'Run ls?' 'Run rm?'; do\n\
+         printf '\\033[2J\\033[H%s\\n 1. Yes\\n 2. No\\n\\n Esc to cancel\\n' \"$what\"\n\
+         dd bs=1 count=1 2>/dev/null >> \"$d/keys\"\ndone\n"
+            .to_string(),
+        0o755,
+    );
+    let token = "0123456789abcdef0123456789abcdef";
+    let ops = file(
+        "ops.json",
+        format!(
+            r#"{{"operators":[{{"name":"desk","token":"{token}","verbs":["screen","press"]}}]}}"#
+        ),
+        0o600,
+    );
+    let agents = format!(r#"[{{"name":"dev","cmd":[{claude:?}]}}]"#);
+    let fleet = format!(
+        r#"{{"fleets":{{"test":{{"allow_ctl":true,"trust":"automode","agents":{agents}}}}}}}"#
+    );
+    file("atrium.fleet.json", fleet, 0o644);
+    let mut cmd = lab.command(&[
+        "--operator-token-file",
+        &ops,
+        "fleet",
+        "up",
+        "test",
+        "--headless",
+    ]);
+    cmd.env("ATRIUM_TEST_EXE", env!("CARGO_BIN_EXE_atrium"));
+    let pid = lab.start(cmd);
+    let desk = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_atrium"))
+            .args(["ctl", "--operator-token-file", &ops])
+            .args(args)
+            .env("ATRIUM_CTL", atrium::ipc::address_for(pid))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let seen_when = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let shown = desk(&["screen", "dev"]);
+            if shown.contains(what) && shown.contains("Esc to cancel") {
+                let name = shown.rsplit("seen ").next().unwrap().trim();
+                return name.trim_end_matches(']').to_string();
+            }
+            assert!(Instant::now() < end, "never {what}: {shown}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let first = seen_when("Run ls?");
+    // In auto mode nothing need have said so: that it is on screen is enough.
+    let status = desk(&["status", "dev"]);
+    assert!(status.contains("waiting-approval"), "{status}");
+    let v = desk(&["press", "dev", "1", "--seen", &first]);
+    assert!(v.contains(r#""pressed":"1""#), "{v}");
+    let second = seen_when("Run rm?");
+    std::thread::sleep(Duration::from_millis(1_100));
+    let v = desk(&["press", "dev", "1", "--seen", &first]);
+    assert!(v.contains("no longer shows"), "{v}");
+    let v = desk(&["press", "dev", "2", "--seen", &second]);
+    assert!(v.contains(r#""pressed":"2""#), "{v}");
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+    let keys = std::fs::read_to_string(lab.dir.join("keys")).unwrap();
+    assert_eq!(keys, "12");
+}

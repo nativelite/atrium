@@ -7,7 +7,7 @@ use std::process::Stdio;
 
 use json::{Number, Value};
 
-use super::{int, object, s, strings, Book, Claim, Said};
+use super::{int, object, s, strings, Book, Claim, Pending, Said, Share};
 use crate::cost::{self, Part};
 
 /// Prices are built in; a record says which.
@@ -152,12 +152,61 @@ pub(super) fn change_of(show: &str) -> Value {
     ])
 }
 
-fn attempt_line(run: &str, c: &Claim, spend: Option<&Spend>, change: Option<Value>) -> Value {
-    let all = spend.map(|x| {
+/// An agent's own spend and its subagents'.
+fn whole(spend: Option<&Spend>) -> Option<Part> {
+    spend.map(|x| {
         let mut all = x.own.clone();
         all.add(&x.subagents);
         all
-    });
+    })
+}
+
+fn micro_cents(usd: Option<f64>) -> Value {
+    usd.map_or(Value::Null, |u| int((u * MICRO_CENTS).round() as u64))
+}
+
+/// What a review cost, or work on no item; `None` when nothing was spent. An agent
+/// whose spend cannot be read has a line that says so.
+fn share_line(run: &str, x: &Share, spend: Option<&Spend>) -> Option<Value> {
+    let all = whole(spend);
+    let spent = match &all {
+        Some(part) => !part.models.is_empty(),
+        None => x.vendor != "claude" && crate::bind::is_agent_stem(&x.vendor),
+    };
+    if !spent {
+        return None;
+    }
+    let mut line = vec![
+        (
+            "event",
+            s(if x.reviewed.is_some() {
+                "review"
+            } else {
+                "rest"
+            }),
+        ),
+        ("ts_ms", int(x.at_ms)),
+        ("run_id", s(run)),
+    ];
+    if let Some((item, attempt)) = &x.reviewed {
+        line.push(("task_id", s(item)));
+        line.push(("attempt", int(*attempt)));
+    }
+    line.extend([
+        ("node_id", s(&x.agent)),
+        ("vendor", s(&x.vendor)),
+        ("model", spend.and_then(Spend::model).map_or(Value::Null, s)),
+        (
+            "cost_micro_cents",
+            micro_cents(all.as_ref().and_then(Part::usd)),
+        ),
+        ("price_table_version", s(PRICES)),
+    ]);
+    Some(object(line))
+}
+
+fn attempt_line(run: &str, c: &Claim, spend: Option<&Spend>, change: Option<Value>) -> Value {
+    let all = whole(spend);
     let tokens = all.as_ref().map(Part::tokens);
     let count = |f: fn(&cost::Tokens) -> u64| tokens.as_ref().map_or(Value::Null, |t| int(f(t)));
     let usd = all.as_ref().and_then(Part::usd);
@@ -179,10 +228,7 @@ fn attempt_line(run: &str, c: &Claim, spend: Option<&Spend>, change: Option<Valu
         ),
         ("cached_tokens", count(|t| t.cache_read)),
         ("completion_tokens", count(|t| t.output)),
-        (
-            "cost_micro_cents",
-            usd.map_or(Value::Null, |u| int((u * MICRO_CENTS).round() as u64)),
-        ),
+        ("cost_micro_cents", micro_cents(usd)),
         ("price_table_version", s(PRICES)),
         ("latency_ms", c.took_ms.map_or(Value::Null, int)),
         ("facets", strings(&c.facets)),
@@ -206,30 +252,39 @@ fn verdict_line(run: &str, v: &Said) -> Value {
     ])
 }
 
-/// Read what `claims` need and append it all to `file`; the new marks. `roots`
+/// Read what `pending` needs and append it all to `file`; the new marks. `roots`
 /// hold claude's project folders.
 pub fn write(
     file: &Path,
     repo: &Path,
     roots: &[PathBuf],
     book: &Book,
-    claims: &[Claim],
-    said: &[Said],
+    pending: &Pending,
 ) -> std::io::Result<BTreeMap<String, u64>> {
     let mut marks = book.marks.clone();
     let run = &book.run;
     let mut text = String::new();
-    for c in claims {
+    for c in &pending.claims {
         let spend = spend(&c.sessions, roots, &mut marks);
         let change = c.commit.as_deref().and_then(|c| change(repo, c));
         text.push_str(&attempt_line(run, c, spend.as_ref(), change).to_string());
         text.push('\n');
     }
-    for v in said {
+    for v in &pending.said {
         text.push_str(&verdict_line(run, v).to_string());
         text.push('\n');
     }
-    append(file, &text)?;
+    // After the claims: what an agent spent on an item it finished is that item's.
+    for x in &pending.shares {
+        let spend = spend(&x.sessions, roots, &mut marks);
+        if let Some(line) = share_line(run, x, spend.as_ref()) {
+            text.push_str(&line.to_string());
+            text.push('\n');
+        }
+    }
+    if !text.is_empty() {
+        append(file, &text)?;
+    }
     Ok(marks)
 }
 

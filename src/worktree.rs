@@ -507,15 +507,20 @@ pub fn sibling_path_deps(cargo_toml: &Path) -> Vec<String> {
 /// For a worktree at `<base>/<fleet>/<wt>/`, Cargo resolves `../abus` as
 /// `<base>/<fleet>/abus`. The real crate is at `<repo-parent>/abus`. This
 /// function creates a junction/symlink `<base>/<fleet>/abus → <repo-parent>/abus`
-/// for every `../`-prefixed path dep found in the repo's `Cargo.toml`.
+/// for every `../`-prefixed path dep found in the repo's `Cargo.toml`, and for
+/// every one of theirs: Cargo reads a linked crate's own `../cred` as
+/// `<base>/<fleet>/cred`, never following the link to where the crate really is.
 ///
 /// Idempotent — an already-present target is left alone. Returns human-readable
 /// warnings for missing sources or failed junctions; never aborts the launch.
+/// A dependency's dependency that is missing is not warned of: it is missing for
+/// the main tree too, which may well build without it (a dev-dependency).
 pub fn junction_sibling_deps(cwd: &Path, plan: &WorktreePlan) -> Vec<String> {
-    let deps = sibling_path_deps(&cwd.join("Cargo.toml"));
+    let mut deps = sibling_path_deps(&cwd.join("Cargo.toml"));
     if deps.is_empty() {
         return Vec::new();
     }
+    let direct = deps.len();
     let Some(repo_parent) = cwd.parent() else {
         return Vec::new();
     };
@@ -523,17 +528,28 @@ pub fn junction_sibling_deps(cwd: &Path, plan: &WorktreePlan) -> Vec<String> {
         return Vec::new();
     };
     let mut warns = Vec::new();
-    for dep in deps {
+    let mut at = 0;
+    while let Some(dep) = deps.get(at).cloned() {
+        at += 1;
         let src = repo_parent.join(&dep);
         let dst = wt_parent.join(&dep);
+        // Before anything is skipped: an earlier launch may have linked this one
+        // and not what it needs.
+        for theirs in sibling_path_deps(&src.join("Cargo.toml")) {
+            if !deps.contains(&theirs) {
+                deps.push(theirs);
+            }
+        }
         if dst.exists() {
             continue; // idempotent
         }
         if !src.exists() {
-            warns.push(format!(
-                "sibling dep {dep:?}: source {} not found, skipped",
-                src.display()
-            ));
+            if at <= direct {
+                warns.push(format!(
+                    "sibling dep {dep:?}: source {} not found, skipped",
+                    src.display()
+                ));
+            }
             continue;
         }
         if let Err(e) = link_dir(&src, &dst) {
@@ -1059,6 +1075,34 @@ mod tests {
         // Idempotent: calling again leaves the existing junction alone.
         let warns2 = junction_sibling_deps(&r.repo, &plan);
         assert!(warns2.is_empty(), "idempotent second call: {warns2:?}");
+    }
+
+    /// The repo needs `a`, which needs `b`, which needs `a` again, `c`, and one
+    /// that is not there. A launch before this rule had linked `a` alone.
+    #[test]
+    fn a_siblings_own_siblings_are_linked_too() {
+        let r = Repo::new("junction-deep");
+        let krate = |name: &str, deps: &str| {
+            let dir = r.root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Cargo.toml"), format!("[dependencies]\n{deps}")).unwrap();
+        };
+        krate("a", "b = { path = \"../b\" }\n");
+        krate(
+            "b",
+            "a = { path = \"../a\" }\nc = { path = \"../c\" }\ngone = { path = \"../gone\" }\n",
+        );
+        krate("c", "");
+        let needs = "[dependencies]\na = { path = \"../a\" }\n";
+        std::fs::write(r.repo.join("Cargo.toml"), needs).unwrap();
+        let plan = r.plan("worker");
+        ensure(&r.repo, &plan).unwrap();
+        let beside = plan.dir.parent().unwrap();
+        link_dir(&r.root.join("a"), &beside.join("a")).unwrap();
+        assert_eq!(junction_sibling_deps(&r.repo, &plan), Vec::<String>::new());
+        for dep in ["a", "b", "c"] {
+            assert!(beside.join(dep).join("Cargo.toml").exists(), "{dep}");
+        }
     }
 
     #[test]

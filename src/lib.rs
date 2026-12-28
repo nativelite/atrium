@@ -74,3 +74,5 @@ pub mod worktree;
 
 #[cfg(test)]
 pub(crate) mod test_env;
+#[cfg(test)]
+mod test_plain_env;

@@ -37,7 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time an agent finishes a board item: its model, cost, time, what kind of work it
   was, and whether it passed. `atrium records` shows them by kind and model;
   `--json` hands them to other tools. They stay on this machine and hold no
-  prompts, code or file names.
+  prompts, code or file names. What reviewing an item cost is counted beside
+  building it, and leading on its own line.
+- **`atrium ctl screen <pane>` and `atrium ctl press <pane> <key> --seen <name>`**:
+  read what an agent in a session with no terminal is asking, and answer it.
+  Pressing is an operator's (`--operator-token-file`, an entry that names it),
+  never an agent's, and only for the screen that was seen.
 - **`--ctl-socket` after `fleet up <name>` and `recover`** (#29), anywhere among
   their own flags, in both spellings. They refused it and took the choice only
   from `ATRIUM_CTL_SOCKET`.
@@ -51,6 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `atrium`** (#29), as `ctl spawn --role` already refused.
 - **`nohup atrium fleet up <name> --headless` outlives a hangup** (#29). A session
   with a terminal still ends when that closes, `nohup` or not.
+- **A Rust project whose sibling crates have siblings of their own builds in a
+  fleet worktree**, and in the checkout a `done_check` runs in. Only the crates
+  the project itself names were linked beside it.
+- **An agent in `automode` no longer reads as waiting for approval while Claude
+  Code's own safety check decides**, and one whose prompt is on screen reads so
+  for as long as it is there.
+- atrium's own tests pass when run in an atrium pane.
 - `atrium cost` priced a session as unknown when Claude Code had written a notice
   of its own into the transcript (no model, no tokens).
 

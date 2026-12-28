@@ -336,13 +336,12 @@ editing files, or one agent's half-done WIP failing another's green gate.
   lost). `atrium fleet clean <name>` reclaims kept-but-now-merged ones later.
 - Kickoff norms for worktree agents: *your cwd already IS the worktree — don't cd,
   run no `git worktree` commands, commit on your current branch.*
-- **Pitfall — relative sibling path deps.** If the repo's build pulls sibling
-  crates/packages by **relative** path (Rust `path = "../abus"`, or a JS monorepo
-  with `../pkg` links), those don't resolve from inside a worktree (it sits at a
-  different depth), so the build breaks there even though it's fine in the main
-  tree. Either seed/junction the siblings beside the worktrees, or keep those
-  agents in the main tree. Check the build's path deps before fanning out a
-  multi-crate repo. (A standalone single-crate repo has no such issue.)
+- **Relative sibling path deps.** A worktree sits at a different depth, so a build
+  that pulls siblings by **relative** path does not find them there. For Rust
+  (`path = "../abus"`) atrium links them beside the worktrees, and what they need
+  in turn. For anything else (a JS monorepo with `../pkg` links), seed or link
+  the siblings yourself, or keep those agents in the main tree. Check the build's
+  path deps before fanning out a multi-package repo.
 
 ## Coordination wiring
 
@@ -613,7 +612,7 @@ Write rules as concrete commands an agent can follow, not as goals.
 - Flags after `up` → fleet doesn't launch through the fleet path.
 - Worktree agents can't see uncommitted/untracked files (they're checked out from
   HEAD) → commit shared context or inline it.
-- Multi-crate repo with relative sibling path deps + worktrees → worktree builds
+- Relative sibling links other than Rust path deps + worktrees → worktree builds
   break; seed the siblings or stay in the main tree.
 - cwd `atrium.fleet.json` shadows the global file → edit the right one.
 - Two overlapping-file agents without disjoint ownership → merge conflicts; enforce

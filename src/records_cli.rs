@@ -36,19 +36,20 @@ pub(crate) fn records_cmd(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (rows, bad) = report::rows(&String::from_utf8_lossy(&bytes));
-    if bad > 0 {
+    let records = report::read(&String::from_utf8_lossy(&bytes));
+    if records.bad > 0 {
+        let bad = records.bad;
         eprintln!("atrium records: {bad} line(s) could not be read and are left out");
     }
     if how == "--json" {
-        print!("{}", report::to_jsonl(&rows));
-    } else if rows.is_empty() {
+        print!("{}", report::to_jsonl(&records.rows));
+    } else if records.rows.is_empty() && records.rest.is_empty() {
         println!(
             "atrium records: none for this project yet. A fleet with \"record\": true writes one \
              each time an agent finishes a board item"
         );
     } else {
-        print!("{}", report::table(&rows));
+        print!("{}", report::table(&records));
     }
     ExitCode::SUCCESS
 }

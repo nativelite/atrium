@@ -22,7 +22,7 @@ fn recorder() -> Recorder {
 }
 
 fn claims(r: &mut Recorder) -> Vec<Claim> {
-    r.take().0
+    r.take().claims
 }
 
 #[test]
@@ -33,7 +33,8 @@ fn off_it_keeps_nothing() {
     r.took_up("m", "dev", 1);
     r.wrote("m", (None, &done), "dev", false, 2);
     r.verdict("m", "accept", "", "atrium", 3);
-    assert_eq!(r.take(), (Vec::new(), Vec::new()));
+    r.rest(4);
+    assert!(r.take().is_empty());
 }
 
 #[test]
@@ -90,7 +91,7 @@ fn under_a_check_an_attempt_is_a_commit_atrium_is_checking() {
     let mut nice = bad.clone();
     nice.fields.insert("review".to_string(), "pass".to_string());
     r.wrote("m", (Some(&bad), &nice), "lead", true, 31_000);
-    let said = r.take().1;
+    let said = r.take().said;
     assert_eq!(said.len(), 1);
     assert_eq!(
         (said[0].verdict.as_str(), said[0].attempt),
@@ -117,7 +118,7 @@ fn a_verdict_of_nothing_recorded_is_dropped_and_a_review_counts() {
     let fail = entry(&[("status", "DONE"), ("review", "FAIL")], None);
     r.wrote("m", (None, &done), "dev", false, 2);
     r.wrote("m", (Some(&done), &fail), "lead", false, 3);
-    let said = r.take().1;
+    let said = r.take().said;
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].verdict, "ReviewFailed");
 }
@@ -129,7 +130,7 @@ fn an_item_taken_off_and_put_back_goes_on_counting_with_a_clean_slate() {
     for verdict in ["ReviewFailed", "CheckNotRun"] {
         r.wrote("m", (None, &done), "dev", false, 2);
         r.verdict("m", verdict, "could not open /home/me/x", "atrium", 3);
-        let (claims, said) = r.take();
+        let Pending { claims, said, .. } = r.take();
         assert_eq!(claims[0].facets["prior_rejection"], "none");
         assert_eq!(said[0].how.is_empty(), verdict == "CheckNotRun");
         if verdict == "ReviewFailed" {
@@ -213,9 +214,9 @@ fn attempts_are_written_with_their_own_share_and_read_back_as_rows() {
     let mut r = recorder();
     let out = dir.join("state/records.jsonl");
     let go = |r: &mut Recorder| {
-        let (c, v) = r.take();
+        let pending = r.take();
         let book = r.book.as_mut().unwrap();
-        book.marks = write(&out, &dir, &[dir.join("p")], book, &c, &v).unwrap();
+        book.marks = write(&out, &dir, &[dir.join("p")], book, &pending).unwrap();
     };
     let one = entry(
         &[("status", "CHECKING"), ("commit", "aa"), ("kind", "fix")],
@@ -232,10 +233,10 @@ fn attempts_are_written_with_their_own_share_and_read_back_as_rows() {
     );
     r.wrote("m", (Some(&one), &two), "dev", true, 121_000);
     go(&mut r);
-    let read = || report::rows(&std::fs::read_to_string(&out).unwrap());
-    let (rows, bad) = read();
-    assert_eq!((rows.len(), bad), (2, 0));
-    let json = report::to_jsonl(&rows);
+    let read = || report::read(&std::fs::read_to_string(&out).unwrap());
+    let got = read();
+    assert_eq!((got.rows.len(), got.bad), (2, 0));
+    let json = report::to_jsonl(&got.rows);
     let row = |i: usize| json::parse(json.lines().nth(i).unwrap()).unwrap();
     let num = |i: usize, k: &str| row(i).get(k).unwrap().as_i64().unwrap();
     // $1.00 of its own and $0.10 of its subagent's; then $0.50.
@@ -254,17 +255,17 @@ fn attempts_are_written_with_their_own_share_and_read_back_as_rows() {
     go(&mut r);
     // What a crash cut off is left out, and the rest is read.
     std::fs::write(&out, std::fs::read_to_string(&out).unwrap() + "{\"event\":").unwrap();
-    let (rows, bad) = read();
-    assert_eq!((rows.len(), bad), (3, 1));
-    let json = report::to_jsonl(&rows);
+    let got = read();
+    assert_eq!((got.rows.len(), got.bad), (3, 1));
+    let json = report::to_jsonl(&got.rows);
     let last = json::parse(json.lines().last().unwrap()).unwrap();
     assert_eq!(last.get("model").unwrap().as_str(), Some(sonnet));
     assert_eq!(last.get("cost_micro_cents").unwrap().as_i64(), Some(0));
-    let table = report::table(&rows);
+    let table = report::table(&got);
     let cells: Vec<&str> = table.lines().nth(2).unwrap().split_whitespace().collect();
     assert_eq!(
         cells,
-        ["fix", sonnet, "1", "1", "0", "0", "0", "$1.60", "2"]
+        ["fix", sonnet, "1", "1", "0", "0", "0", "$1.60", "-", "2"]
     );
     assert!(!table.contains("do not say"), "{table}");
     #[cfg(unix)]
@@ -273,5 +274,79 @@ fn attempts_are_written_with_their_own_share_and_read_back_as_rows() {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&out), mode(out.parent().unwrap())), (0o600, 0o700));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reviewer's spend is on the item it gave its word on, a lead's on none, and
+/// neither is counted twice or taken from the one who did the work.
+#[test]
+fn reviews_and_leading_are_counted_beside_the_building() {
+    let dir = std::env::temp_dir().join(format!("atrium-reviews-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("p/-x")).unwrap();
+    // `n` answers of a dollar each.
+    let spent = |who: &str, n: usize| {
+        let line = |i| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"{who}{i}","model":"claude-sonnet-5-6","usage":{{"output_tokens":100000}}}}}}"#
+            ) + "\n"
+        };
+        let text: String = (0..n).map(line).collect();
+        std::fs::write(dir.join(format!("p/-x/s-{who}.jsonl")), text).unwrap();
+    };
+    let mut r = recorder();
+    r.seen("lead", "claude", Some("s-lead"), 1_000);
+    r.seen("rae", "claude", Some("s-rae"), 1_000);
+    r.seen("cody", "codex", None, 1_000);
+    r.seen("sh", "sh", None, 1_000);
+    let file = dir.join("records.jsonl");
+    let go = |r: &mut Recorder| {
+        let pending = r.take();
+        let book = r.book.as_mut().unwrap();
+        book.marks = write(&file, &dir, &[dir.join("p")], book, &pending).unwrap();
+        report::read(&std::fs::read_to_string(&file).unwrap())
+    };
+    let e = |review: &str| {
+        entry(
+            &[("status", "DONE"), ("kind", "fix"), ("review", review)],
+            Some("dev"),
+        )
+    };
+    spent("dev", 1);
+    spent("rae", 2);
+    spent("lead", 1);
+    r.wrote("m", (None, &e("")), "dev", false, 2);
+    r.wrote("m", (Some(&e("")), &e("wanted")), "dev", false, 3);
+    r.wrote("m", (Some(&e("wanted")), &e("fail")), "rae", false, 4);
+    // Its own word on its own work is no review.
+    r.wrote("m", (Some(&e("fail")), &e("ok")), "dev", false, 5);
+    // Nor is one of an item nobody finished.
+    let ok = entry(&[("review", "ok")], None);
+    r.wrote("n", (None, &ok), "rae", false, 6);
+    go(&mut r);
+    spent("rae", 3);
+    r.wrote("m", (Some(&e("wanted")), &e("pass")), "rae", false, 7);
+    let got = go(&mut r);
+    let row = json::parse(report::to_jsonl(&got.rows).trim()).unwrap();
+    let num = |k: &str| row.get(k).unwrap().as_i64();
+    assert_eq!(num("cost_micro_cents"), Some(100_000_000));
+    assert_eq!(num("review_micro_cents"), Some(300_000_000));
+    assert_eq!(num("reviews"), Some(2));
+    assert!(got.rest.is_empty());
+    r.rest(8);
+    let got = go(&mut r);
+    let rest: Vec<_> = got.rest.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(rest, [("cody", None), ("lead", Some(1.0))], "no shell");
+    let table = report::table(&got);
+    let line = table.lines().nth(1).unwrap();
+    assert!(line.contains("$1.00") && line.contains("$3.00"), "{table}");
+    assert!(table.contains("in all: unknown"), "{table}");
+    // Ended again, after a recovery: nothing twice.
+    r.rest(9);
+    let mut again = go(&mut r);
+    again.rest.remove("cody");
+    let table = report::table(&again);
+    let end = "on no item, such as leading: $1.00 (lead $1.00)\nin all: $5.00\n";
+    assert!(table.ends_with(end), "{table}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,6 +1,7 @@
 //! Task records: one line for each time an agent said a board item was done,
-//! with its model, cost, time and what kind of work it was, and one for each
-//! verdict on it (`atrium records`). Off unless the fleet file says
+//! with its model, cost, time and what kind of work it was, one for each verdict
+//! on it, one for what each review of it cost, and at the end one for what each
+//! agent spent on no item (`atrium records`). Off unless the fleet file says
 //! `"record": true`.
 //!
 //! What a record is for is choosing models by evidence, so a claim is never
@@ -90,6 +91,31 @@ pub struct Said {
     pub by: String,
 }
 
+/// What an agent has spent since it was last asked, and on what.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Share {
+    /// The item it reviewed, and which attempt; `None` for work on no item.
+    pub reviewed: Option<(String, u64)>,
+    pub agent: String,
+    pub vendor: String,
+    pub at_ms: u64,
+    pub sessions: Vec<String>,
+}
+
+/// What is still to be read and written.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pending {
+    pub claims: Vec<Claim>,
+    pub said: Vec<Said>,
+    pub shares: Vec<Share>,
+}
+
+impl Pending {
+    pub fn is_empty(&self) -> bool {
+        self.claims.is_empty() && self.said.is_empty() && self.shares.is_empty()
+    }
+}
+
 /// An agent, as the board names it.
 #[derive(Debug, Default)]
 struct Agent {
@@ -106,8 +132,7 @@ pub struct Recorder {
     agents: BTreeMap<String, Agent>,
     /// When each agent first took up each item it has open.
     open: BTreeMap<(String, String), u64>,
-    claims: Vec<Claim>,
-    said: Vec<Said>,
+    pending: Pending,
 }
 
 fn of<'a>(e: Option<&'a Entry>, k: &str) -> &'a str {
@@ -222,6 +247,7 @@ impl Recorder {
                 "fail" | "failed" | "rejected" | "changes" => "ReviewFailed",
                 _ => return,
             };
+            self.reviewed(item, is, by, now_ms);
             // A reviewer's word does not undo a check that failed.
             let rejected = self.book.as_ref().and_then(|b| b.items.get(item));
             let rejected = rejected.and_then(|i| i.rejected.as_deref());
@@ -229,6 +255,41 @@ impl Recorder {
                 return;
             }
             self.verdict(item, verdict, "review", by, now_ms);
+        }
+    }
+
+    /// `by` gave its word on an item: what it spent since its last record was the
+    /// review. Not for the item's own agent, whose next item that is part of.
+    fn reviewed(&mut self, item: &str, e: &Entry, by: &str, now_ms: u64) {
+        let attempts = self.book.as_ref().and_then(|b| b.items.get(item));
+        let Some(attempt) = attempts.map(|i| i.attempts) else {
+            return;
+        };
+        if self.worker(e, by).as_deref() != Some(by) {
+            self.share(by, Some((item.to_string(), attempt)), now_ms);
+        }
+    }
+
+    fn share(&mut self, agent: &str, reviewed: Option<(String, u64)>, now_ms: u64) {
+        let Some(a) = self.agents.get(agent) else {
+            return;
+        };
+        self.pending.shares.push(Share {
+            reviewed,
+            agent: agent.to_string(),
+            vendor: a.vendor.clone(),
+            at_ms: now_ms,
+            sessions: a.sessions.iter().cloned().collect(),
+        });
+    }
+
+    /// The session ends: what every agent spent and no item has is still to be
+    /// written. Leading, for one.
+    pub fn rest(&mut self, now_ms: u64) {
+        if self.on() {
+            for agent in self.agents.keys().cloned().collect::<Vec<_>>() {
+                self.share(&agent, None, now_ms);
+            }
         }
     }
 
@@ -258,7 +319,7 @@ impl Recorder {
             .unwrap_or(agent.free_ms);
         agent.free_ms = now_ms;
         self.open.retain(|(i, _), _| i != key);
-        self.claims.push(Claim {
+        self.pending.claims.push(Claim {
             item: key.to_string(),
             attempt: item.attempts,
             vendor: agent.vendor.clone(),
@@ -286,7 +347,7 @@ impl Recorder {
             it.rejected = Some(verdict.to_string());
         }
         let how = if not_run { "" } else { how };
-        self.said.push(Said {
+        self.pending.said.push(Said {
             item: item.to_string(),
             attempt: it.attempts,
             at_ms: now_ms,
@@ -297,11 +358,8 @@ impl Recorder {
     }
 
     /// What is still to be read and written.
-    pub fn take(&mut self) -> (Vec<Claim>, Vec<Said>) {
-        (
-            std::mem::take(&mut self.claims),
-            std::mem::take(&mut self.said),
-        )
+    pub fn take(&mut self) -> Pending {
+        std::mem::take(&mut self.pending)
     }
 }
 

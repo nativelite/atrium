@@ -96,6 +96,7 @@ A message a teammate sends you with `ctl send` arrives marked with who sent it, 
     atrium ctl command <target> /<name>     # one slash command the human listed under "commands"; no arguments
     atrium ctl answer <target> | wait <target> [--for answer|idle|exit] [--timeout S]
     atrium ctl ask <target> [--timeout S] <question...> | asked <target> <id> | who <path>
+    atrium ctl screen <target>              # what its screen shows: the prompt of one that is waiting-approval
     atrium ctl bus pub <topic> [--to <role>[,...]] <field=value...> | bus sub <topic...>
 
 `--no-focus` keeps the keyboard where it is (a `--here` teammate opens unfocused; what Claude Code's own teams ask for); `--beside N` (with `--here`) tiles next to pane N in your window instead of next to you. `--identity X` runs a teammate under a credential you already hold; `--here` tiles

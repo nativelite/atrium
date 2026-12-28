@@ -359,17 +359,25 @@ cost:
 
 ```console
 $ atrium records
-kind     model              items  passed  1st try  failed  unproven  $/passed  minutes
-docs     claude-haiku-5-5       9       8        7       1         0     $0.06        4
-fix      claude-haiku-5-5      12       7        4       4         1     $0.31       19
-fix      claude-sonnet-5-6     22      20       17       2         0     $0.44       11
+kind     model              items  passed  1st try  failed  unproven  $/passed  +review  minutes
+docs     claude-haiku-5-5       9       8        7       1         0     $0.06    $0.11        4
+fix      claude-haiku-5-5      12       7        4       4         1     $0.31    $0.52       19
+fix      claude-sonnet-5-6     22      20       17       2         0     $0.44    $0.38       11
+
+on no item, such as leading: $2.10 (lead $2.10)
+in all: $25.67
 ```
 
 - **passed** is never an agent's word. It means the fleet's
   [`done_check`](#proven-done) passed, or a reviewer set `review=pass` on the
   item. Without either, an item is `unproven`. `review=fail` counts as failed. A
   review does not undo a check that failed.
-- **$/passed** has the cost of failed tries in it.
+- **$/passed** is what building one cost, with failed tries in it.
+- **+review** is what reviewing it added: all the reviewer spent since its last
+  record, up to when it set `review=pass` or `review=fail`. Reviewing can cost more
+  than the building, so cheap work that takes more of it may not be cheap.
+- **on no item** is written when the session ends: what each agent spent that is on
+  no finished item. For the most part that is leading.
 - **kind** is the item's `kind` field; without one, the first word of a commit
   message such as `fix: …`. Set it when the item is made, so like is compared with
   like: `atrium ctl board set <item> kind=fix size=S`. `module` and `artifact`
@@ -386,13 +394,14 @@ finished, subagents included, so nothing is counted twice and a respawn or
 
 - An agent with two items open at once has the cost of both on whichever it
   finishes first; `also_open` in the JSON says so.
-- What an agent spends after it said it was done goes to its next item. What
-  leads and reviewers spend is on no item, and can be more than the building:
-  the bar shows the whole.
+- What an agent spends after it said it was done goes to its next item.
+- A lead that gives a review its word itself has its leading since its last record
+  in that review.
+- Ended by a crash and never recovered, a session has no `on no item` figures.
 - Minutes run from when the agent took the item up to when it said it was done,
   waiting for you included.
-- Only claude agents' cost is known. A model atrium has no price for reads
-  `unknown`.
+- Only claude agents' cost is known. A model atrium has no price for, or an agent
+  that is not claude, reads `unknown`.
 
 **What is in it:** the item's name and the fields above, the agent's name, the
 commit id, and the figures. No prompts, code, file names or commit messages. Nothing is sent anywhere. The

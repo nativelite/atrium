@@ -171,6 +171,19 @@ pub enum Reply {
         socket: String,
         ticket: Secret,
     },
+    /// `{"ok":true,"pane":N,"status":S|null,"seen":H,"screen":text}` — what a
+    /// pane shows, and the name `press` calls it by.
+    Screen {
+        pane: AgentId,
+        status: Option<String>,
+        seen: String,
+        text: String,
+    },
+    /// `{"ok":true,"pane":N,"pressed":K}`.
+    Pressed {
+        pane: AgentId,
+        key: String,
+    },
 }
 
 /// A secret in a reply: written on the wire, never in a `{:?}`.
@@ -569,6 +582,19 @@ impl Reply {
             Reply::AttachTicket { socket, ticket } => {
                 obj(vec![ok, ("socket", s(socket)), ("ticket", s(&ticket.0))])
             }
+            Reply::Screen {
+                pane,
+                status,
+                seen,
+                text,
+            } => obj(vec![
+                ok,
+                ("pane", i(pane.0)),
+                ("status", opt_s(status)),
+                ("seen", s(seen)),
+                ("screen", s(text)),
+            ]),
+            Reply::Pressed { pane, key } => obj(vec![ok, ("pane", i(pane.0)), ("pressed", s(key))]),
             Reply::Pong { uptime_ms } => obj(vec![
                 ok,
                 ("atrium", s(env!("CARGO_PKG_VERSION"))),
@@ -674,6 +700,24 @@ pub fn reply_asked(pane: AgentId, id: u64, reply: Option<&str>) -> Reply {
         pane,
         id,
         reply: reply.map(str::to_string),
+    }
+}
+
+/// What pane `pane` shows, for `screen`.
+pub fn reply_screen(pane: AgentId, status: Option<&str>, seen: String, text: String) -> Reply {
+    Reply::Screen {
+        pane,
+        status: status.map(str::to_string),
+        seen,
+        text,
+    }
+}
+
+/// `key` was pressed in `pane`.
+pub fn reply_pressed(pane: AgentId, key: &str) -> Reply {
+    Reply::Pressed {
+        pane,
+        key: key.to_string(),
     }
 }
 

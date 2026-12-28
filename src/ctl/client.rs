@@ -1,7 +1,7 @@
 //! The `atrium ctl` client: argv to a request, send it, print the reply.
 
 use super::render::render_metrics;
-use super::render::{render_board, render_bus};
+use super::render::{render_board, render_bus, render_screen};
 use super::reply::{obj, s};
 use super::{
     parse_spawn_size, zero_sub_warning, TrustMode, ENV_ADDRESS, ENV_PANE, ENV_TOKEN, MAX_TTL_MS,
@@ -150,6 +150,10 @@ pub fn ctl_cmd(args: &[String]) -> ExitCode {
                         None => println!("{reply}"),
                     },
                     (Some("bus"), false) => match render_bus(&reply, color) {
+                        Some(view) => println!("{view}"),
+                        None => println!("{reply}"),
+                    },
+                    (Some("screen"), false) => match render_screen(&reply) {
                         Some(view) => println!("{view}"),
                         None => println!("{reply}"),
                     },
@@ -901,6 +905,27 @@ fn build_pairs(args: &[String], cred: Cred<'_>) -> Result<String, String> {
             let target = value_at(args, 1, "answer needs a target (pane id or role)")?;
             pairs.push(("target", Value::String(target.clone())));
         }
+        Some("screen") => {
+            pairs.push(("cmd", s("screen")));
+            let target = value_at(args, 1, "screen needs a target (pane id or role)")?;
+            if let Some(extra) = args.get(2) {
+                return Err(format!("screen: unexpected argument {extra:?}"));
+            }
+            pairs.push(("target", Value::String(target.clone())));
+        }
+        Some("press") => {
+            let how = "press takes <target> <key> --seen <what screen gave>";
+            let [_, target, key, flag, seen] = args else {
+                return Err(how.to_string());
+            };
+            if flag != "--seen" {
+                return Err(how.to_string());
+            }
+            pairs.push(("cmd", s("press")));
+            pairs.push(("target", s(target)));
+            pairs.push(("key", s(&key.to_ascii_lowercase())));
+            pairs.push(("seen", s(seen)));
+        }
         Some("ask") => {
             // `ctl_cmd` runs `ask` as a loop; this is the queueing request
             // it starts with: `ask <target> <question>` (already joined).
@@ -935,7 +960,7 @@ fn build_pairs(args: &[String], cred: Cred<'_>) -> Result<String, String> {
             return Err(
                 "needs a subcommand: spawn | list | send | status | kill | audit | board | bus | \
                  respawn | hello | report | whoami | answer | wait | inbox [--wait] | ask | \
-                 asked | who"
+                 asked | who | screen | press"
                     .to_string(),
             )
         }

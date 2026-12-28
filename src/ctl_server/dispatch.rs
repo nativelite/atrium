@@ -5,6 +5,7 @@ use super::panes::{
 };
 use super::reply::{audit_outcome, audit_reply, current_subs, reply_tree};
 use super::respawn::respawn;
+use super::screen::{press, screen};
 use super::sends::{has_send, take_for};
 use super::sends::{queue_send, PendingSend, SendOrigin, SentBy, MAX_PENDING_PER_TARGET};
 use super::spawn::spawn;
@@ -398,6 +399,8 @@ fn dispatch_operator(
         Cmd::Asked(a) => asked(a, None, true, cx),
         Cmd::Who(w) => who(w, None, true, cx),
         Cmd::Attach(a) => attach_ticket(label, &a),
+        Cmd::Screen(r) => screen(r, None, true, cx),
+        Cmd::Press(r) => press(r, cx),
         Cmd::Board(
             op @ (ctl::BoardOp::Set { .. }
             | ctl::BoardOp::Del { .. }
@@ -602,6 +605,14 @@ pub(crate) fn dispatch_ctl(
             "attach is an operator's verb: a pane cannot open a terminal on its own session",
         ),
         Cmd::Metrics => metrics(cx),
+        Cmd::Screen(r) => screen(r, caller, privileged, cx),
+        // It answers a permission prompt, which is what holds an agent to its
+        // mode: were it a pane's, any lead could approve what its workers ask,
+        // and any worker of a fleet its own.
+        Cmd::Press(_) => ctl::reply_err(
+            "press is an operator's verb: an agent cannot answer a prompt that waits for a \
+             person. Post what is asked with bus pub --decision, for the human",
+        ),
     }
 }
 
@@ -2225,6 +2236,9 @@ mod relay_tests;
 
 #[cfg(test)]
 mod attach_tests;
+
+#[cfg(test)]
+mod screen_tests;
 
 #[cfg(test)]
 mod effect_tests {

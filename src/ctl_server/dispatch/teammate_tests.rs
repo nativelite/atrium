@@ -246,7 +246,7 @@ fn a_finished_board_item_is_put_on_record_when_that_is_on() {
     let set = |f: &str| format!(r#""cmd":"board","op":"set","key":"m1","fields":{{{f}}}"#);
     let done = set(r#""status":"DONE""#);
     assert!(ok(&fx.apply(&ops, &as_pane(&dev, &done))));
-    assert!(fx.mods.records.take().0.is_empty(), "off");
+    assert!(fx.mods.records.take().is_empty(), "off");
     assert!(fx.board.del("m1"));
     let book = atrium::records::Book::new("r".to_string());
     fx.mods.records = atrium::records::Recorder::new(Some(book));
@@ -254,7 +254,7 @@ fn a_finished_board_item_is_put_on_record_when_that_is_on() {
     let claim = r#""cmd":"board","op":"claim","key":"m1""#;
     assert!(ok(&fx.apply(&ops, &as_pane(&dev, claim))));
     assert!(ok(&fx.apply(&ops, &as_pane(&dev, &done))));
-    let (claims, _) = fx.mods.records.take();
+    let claims = fx.mods.records.take().claims;
     assert_eq!((claims.len(), claims[0].agent.as_str()), (1, "dev"));
     // From the claim, not from when the pane was first seen.
     assert!(claims[0].took_ms.unwrap() < 60_000);

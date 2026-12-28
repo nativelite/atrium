@@ -89,13 +89,15 @@ pub const VERBS: &[&str] = &[
     "ping",
     "metrics",
     "attach",
+    "screen",
+    "press",
 ];
 
 /// The verbs whose reply carries a model's words or the paths it edited. Like
 /// every verb they are off unless the entry names them; they are listed apart
 /// so the docs, the startup record and the tests can say which grants hand an
 /// operator model output.
-pub const MODEL_OUTPUT: &[&str] = &["answer", "asked", "who"];
+pub const MODEL_OUTPUT: &[&str] = &["answer", "asked", "who", "screen"];
 
 /// The verbs that are about the calling pane's own identity, each with why an
 /// operator cannot use it. Naming one in the token file is a load error, and a
@@ -780,6 +782,12 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
         }
         Cmd::Answer(a) => plain("target", &a.target, 128),
         Cmd::Asked(a) => plain("target", &a.target, 128),
+        Cmd::Screen(r) => plain("target", &r.target, 128),
+        Cmd::Press(r) => {
+            plain("target", &r.target, 128)?;
+            plain("key", &r.key, 16)?;
+            plain("seen", &r.seen, 64)
+        }
         Cmd::Respawn(rr) => {
             plain("target", &rr.target, 128)?;
             match &rr.worktree {

@@ -154,6 +154,11 @@ teammates:
                                   ask a pane's mod a question, answered from a fork of its own
                                   context without interrupting it; waits for the reply (120 s)
   asked <target> <id>             read the reply to an earlier ask
+  screen <target>                 what a teammate's screen shows now, and a name for it (seen)
+  press <target> <key> --seen <name>
+                                  answer the prompt on that screen: one of 1-9 y n enter esc up
+                                  down tab space. For an operator (--operator-token-file) whose
+                                  entry names press, never an agent; refused if the screen changed
   who <path>                      which panes edited a file (their mods report every edit)
   hello | report | whoami | inbox what a pane's mod speaks (see mod/README.md)
 
@@ -221,7 +226,8 @@ pub const RECORDS: &str = "\
 usage: atrium records [--json | --path]    what this project's fleets finished, by kind and model
 
   (nothing)   a table: items, how many passed, on the first try, dollars for one that passed
-              (its failed tries included), and the minutes a middling item took
+              (its failed tries included), what reviewing it added, and the minutes a
+              middling item took; under it, what went to no item, such as leading
   --json      one object a line for each time an agent said an item was done
   --path      where the file is; delete it to start over
 

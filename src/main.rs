@@ -79,6 +79,8 @@ pub(crate) use ui::*;
 pub(crate) use window::*;
 
 #[cfg(test)]
+mod test_plain_env;
+#[cfg(test)]
 mod test_support;
 
 /// A process-global, monotonic **agent id** stamped on every pane atrium hosts —

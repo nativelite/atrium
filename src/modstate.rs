@@ -48,6 +48,10 @@ pub const CAPS: &[&str] = &[
 /// so a healthy pane refreshes far faster; a dead mod goes quiet for good.
 pub const REPORT_STALE_MS: u64 = 120_000;
 
+/// How long an ask with no dialog to be seen may stand before it counts
+/// ([`ModState::dialogs`]).
+pub const ASK_SETTLES_MS: u64 = 20_000;
+
 /// The most of an answer the broker keeps. An answer is read by a parent that
 /// spawned the pane as a subagent, never shown as operator text.
 pub const ANSWER_CAP: usize = 16 * 1024;
@@ -701,6 +705,13 @@ pub struct ModState {
     pub records: crate::records::Recorder,
     /// Panes paused as stuck ([`crate::stuck`]): bus wakes wait, a send does not.
     pub waiting_for_direction: HashSet<usize>,
+    /// Panes with a prompt that waits for a person on their screen (`true`), and
+    /// panes in auto mode at work or asking with none (`false`). In auto mode an
+    /// ask mostly goes to Claude Code's own safety check, which answers within
+    /// seconds: until it has not for [`ASK_SETTLES_MS`], such a pane is at work
+    /// and waiting for nobody. And when it cannot reach that check it asks the
+    /// person with no word to a hook or a mod.
+    pub dialogs: HashMap<usize, bool>,
     /// Panes atrium sent an Esc. Claude Code then holds what a mod submits until
     /// something is typed, so the next delivery is typed.
     interrupted: HashSet<usize>,
@@ -915,7 +926,21 @@ impl ModState {
         // (`crate::status_hooks`) report through the same verb, with no mod
         // at all, and they are what such a pane's status comes from.
         let (s, at) = self.panes.get(&pane)?.1.status?;
-        (now_ms.saturating_sub(at) <= REPORT_STALE_MS).then_some(s)
+        let age = now_ms.saturating_sub(at);
+        match self.dialogs.get(&pane) {
+            // It is there to be seen, whatever was reported and however long ago.
+            Some(true) => return Some(ModStatus::WaitingApproval),
+            Some(false) if s == ModStatus::WaitingApproval && age < ASK_SETTLES_MS => {
+                return Some(ModStatus::Working);
+            }
+            _ => {}
+        }
+        (age <= REPORT_STALE_MS).then_some(s)
+    }
+
+    /// The last status the pane reported, however long ago.
+    pub fn last_status(&self, pane: usize) -> Option<ModStatus> {
+        self.panes.get(&pane)?.1.status.map(|(s, _)| s)
     }
 
     /// The pane's turn was interrupted: it is at its prompt. Nothing reports
@@ -967,6 +992,7 @@ impl ModState {
     pub fn forget(&mut self, pane: usize) {
         self.budget.forget(pane);
         self.waiting_for_direction.remove(&pane);
+        self.dialogs.remove(&pane);
         self.interrupted.remove(&pane);
         self.panes.remove(&pane);
         self.expect.remove(&pane);
@@ -1922,6 +1948,37 @@ mod tests {
             "a respawned pane's hello names its parent anew"
         );
         assert_eq!(m.report_for(1).and_then(|r| r.context_pct), Some(40));
+    }
+
+    #[test]
+    fn an_ask_with_no_dialog_is_work_until_it_has_stood_a_while() {
+        let mut m = ModState::default();
+        let say = |m: &mut ModState, status| {
+            let r = Report {
+                status: Some(status),
+                ..Report::default()
+            };
+            m.report(7, &r, 1_000);
+        };
+        let (ask, working) = (ModStatus::WaitingApproval, ModStatus::Working);
+        say(&mut m, ask);
+        m.dialogs.insert(7, false);
+        assert_eq!(m.status_for(7, 1_000), Some(working));
+        let later = 1_000 + ASK_SETTLES_MS;
+        assert_eq!(m.status_for(7, later), Some(ask), "not hidden for good");
+        // One that is there to be seen counts at once, for as long as it is there,
+        // and also when nothing was said of it.
+        m.dialogs.insert(7, true);
+        for status in [ask, working] {
+            say(&mut m, status);
+            for later in [1_000, 1_000 + REPORT_STALE_MS * 60] {
+                assert_eq!(m.status_for(7, later), Some(ask), "{later}");
+            }
+        }
+        // About asks alone.
+        m.dialogs.insert(7, false);
+        say(&mut m, ModStatus::WaitingPrompt);
+        assert_eq!(m.status_for(7, 1_000), Some(ModStatus::WaitingPrompt));
     }
 
     #[test]

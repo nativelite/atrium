@@ -613,6 +613,21 @@ impl RunState<'_> {
             .flat_map(|w| w.panes.iter())
             .map(|p| (p.agent_id.0, p.session_id.clone()))
             .collect();
+        self.mods.dialogs = self
+            .windows
+            .iter()
+            .flat_map(|w| &w.panes)
+            .filter_map(|p| {
+                let auto = p.mode == atrium::ctl::TrustMode::Auto;
+                match self.mods.last_status(p.agent_id.0)? {
+                    atrium::modstate::ModStatus::WaitingApproval => {}
+                    atrium::modstate::ModStatus::Working if auto => {}
+                    _ => return None,
+                }
+                let seen = ctl_server::dialog_on_screen(p);
+                (seen || auto).then_some((p.agent_id.0, seen))
+            })
+            .collect();
         self.mods
             .overlay(&mut self.world, &panes, atrium::session_store::now_ms());
         self.collect_ask_reply();

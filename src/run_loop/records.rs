@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use super::RunState;
 use crate::ctl_server::{is_claude_pane, pane_label};
 use crate::*;
-use atrium::records::{Claim, Said};
+use atrium::records::Pending;
 
 const TICK_MS: u64 = 1_000;
 
@@ -68,12 +68,12 @@ impl RunState<'_> {
             self.records.writing = None;
             atrium::records::set_session(self.mods.records.book.clone());
         }
-        let (claims, said) = self.mods.records.take();
-        if claims.is_empty() && said.is_empty() {
+        let pending = self.mods.records.take();
+        if pending.is_empty() {
             return;
         }
         atrium::records::set_session(self.mods.records.book.clone());
-        self.records.writing = start(&self.mods.records, claims, said);
+        self.records.writing = start(&self.mods.records, pending);
         if self.records.writing.is_none() {
             self.records_failed("no folder to keep them in");
         }
@@ -90,8 +90,9 @@ impl RunState<'_> {
     }
 
     /// The session ends: wait a little for what is being written, and write what
-    /// is left, so the last items are in.
+    /// is left, so the last items are in, and what was spent on none.
     pub(super) fn records_flush(&mut self) {
+        self.mods.records.rest(atrium::session_store::now_ms());
         for _ in 0..2 {
             if let Some(rx) = self.records.writing.take() {
                 if let Ok(Ok(marks)) = rx.recv_timeout(Duration::from_secs(3)) {
@@ -100,11 +101,11 @@ impl RunState<'_> {
                     }
                 }
             }
-            let (claims, said) = self.mods.records.take();
-            if claims.is_empty() && said.is_empty() {
+            let pending = self.mods.records.take();
+            if pending.is_empty() {
                 break;
             }
-            self.records.writing = start(&self.mods.records, claims, said);
+            self.records.writing = start(&self.mods.records, pending);
         }
         if self.mods.records.on() {
             atrium::records::set_session(self.mods.records.book.clone());
@@ -113,11 +114,7 @@ impl RunState<'_> {
 }
 
 /// Transcripts can be large and git slow: not on the loop's thread.
-fn start(
-    recorder: &atrium::records::Recorder,
-    claims: Vec<Claim>,
-    said: Vec<Said>,
-) -> Option<Receiver<Written>> {
+fn start(recorder: &atrium::records::Recorder, pending: Pending) -> Option<Receiver<Written>> {
     let book = recorder.book.clone()?;
     let file = file()?;
     let repo = std::env::current_dir().ok()?;
@@ -129,7 +126,7 @@ fn start(
                 .into_iter()
                 .collect();
             roots.extend(atrium::config::get().alias_transcript_roots());
-            let done = atrium::records::read::write(&file, &repo, &roots, &book, &claims, &said);
+            let done = atrium::records::read::write(&file, &repo, &roots, &book, &pending);
             let _ = tx.send(done);
         })
         .ok()?;
