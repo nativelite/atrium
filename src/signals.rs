@@ -30,6 +30,9 @@ pub fn terminating() -> bool {
 /// Install handlers for the signals that mean "the session is over".
 ///
 /// Idempotent, and safe to call before the terminal is put in raw mode.
+///
+/// A `SIGHUP` that was already ignored (`nohup`) does not end the session: that
+/// is what the person who started it asked for.
 pub fn install() {
     sys::install();
 }
@@ -60,13 +63,33 @@ mod sys {
         TERMINATING.store(true, Ordering::Relaxed);
     }
 
+    /// Stands in for an inherited `SIG_IGN`: atrium disregards the signal, and,
+    /// unlike `SIG_IGN`, a handler is reset to the default by `exec`, so panes
+    /// still die when their own terminal hangs up.
+    extern "C" fn on_ignored(_signum: i32) {}
+
+    /// `SIG_IGN` is `(void *) 1`.
+    const SIG_IGN: usize = 1;
+
     /// `signal()` reports failure as `SIG_ERR`, which is `(void *) -1`.
     const SIG_ERR: usize = usize::MAX;
 
     pub fn install() {
-        let h = on_term as extern "C" fn(i32) as usize;
+        let term = on_term as extern "C" fn(i32) as usize;
+        let ignored = on_ignored as extern "C" fn(i32) as usize;
         for sig in [SIGHUP, SIGINT, SIGTERM] {
-            // SAFETY: installing a handler that only stores to a static atomic.
+            let mut h = term;
+            if sig == SIGHUP {
+                // `signal()` only reports the old disposition by replacing it.
+                // SAFETY: setting a disposition to SIG_IGN.
+                let before = unsafe { signal(sig, SIG_IGN) };
+                // `ignored`: an earlier `install()` already found it ignored.
+                if before == SIG_IGN || before == ignored {
+                    h = ignored;
+                }
+            }
+            // SAFETY: both handlers are async-signal-safe: one stores to a
+            // static atomic, the other does nothing.
             let prev = unsafe { signal(sig, h) };
             if prev == SIG_ERR {
                 // Do not swallow this. A failed install leaves the disposition at
