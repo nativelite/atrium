@@ -109,3 +109,32 @@ fn a_note_joined_later_is_stamped_now() {
         "the joined note is fresh"
     );
 }
+
+#[test]
+fn a_note_already_shown_is_not_repeated_but_is_restamped() {
+    let old = Instant::now() - Duration::from_secs(30);
+    let mut flash = Some(("ctl channel disabled: address in use".to_string(), old));
+    note_flash(
+        &mut flash,
+        "ctl channel disabled: address in use".to_string(),
+    );
+    let (text, at) = flash.expect("a note is up");
+    assert_eq!(text, "ctl channel disabled: address in use", "shown once");
+    assert!(
+        at.elapsed() < Duration::from_secs(5),
+        "restamped, so it shows again"
+    );
+}
+
+#[test]
+fn a_repeat_of_one_part_of_a_joined_note_is_not_appended() {
+    let mut flash = Some((
+        "codex has no network_proxy \u{00B7} identity \"work\" unresolved".to_string(),
+        Instant::now(),
+    ));
+    note_flash(&mut flash, "identity \"work\" unresolved".to_string());
+    assert_eq!(
+        flash.map(|(note, _)| note).as_deref(),
+        Some("codex has no network_proxy \u{00B7} identity \"work\" unresolved"),
+    );
+}

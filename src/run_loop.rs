@@ -70,11 +70,21 @@ pub(crate) struct RunArgs<'a> {
 
 /// Raise `note` on the flash slot. Notes stack rather than replace: a note
 /// already up stays, and `note` is joined after it (`a · b`), so a warning is
-/// never overwritten by a later one. The joined note is stamped now, so it
-/// shows for its own full time.
+/// never overwritten by a later one. A note already among the joined ones is
+/// not repeated (agents sharing an identity raise the same note again), but it
+/// is still stamped now, so it shows for its own full time.
 pub(crate) fn note_flash(flash: &mut Option<(String, Instant)>, note: String) {
+    const SEP: &str = " \u{00B7} ";
     let joined = match flash.take() {
-        Some((earlier, _)) => format!("{earlier} \u{00B7} {note}"),
+        Some((earlier, _)) => {
+            // Whole-segment match: a note may itself hold the separator.
+            let framed = format!("{SEP}{earlier}{SEP}");
+            if framed.contains(&format!("{SEP}{note}{SEP}")) {
+                earlier
+            } else {
+                format!("{earlier}{SEP}{note}")
+            }
+        }
         None => note,
     };
     *flash = Some((joined, Instant::now()));
