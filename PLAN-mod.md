@@ -1019,6 +1019,9 @@ still a warden. The language pass is what the mod makes affordable: the
 warden pane sees screens, never transcripts, and asks a cheap model one
 question per delta.
 
+*(`looping` is built, off by default, from the transcript rather than the mod:
+`docs/fleets.md`, "Stuck agents".)*
+
 ## IV.4 The warden pane, and the one exception to the trust rule
 
 atrium spawns the warden itself when the fleet (or `--warden <model>`) asks:

@@ -140,7 +140,14 @@ impl RunState<'_> {
         self.budget.pricing = started.is_ok().then_some(rx);
     }
 
-    fn post(&mut self, kind: atrium::bus::Kind, verb: &str, f: &[(String, String)], detail: &str) {
+    /// Say something of a pane on the `atrium` topic ([`post_of_pane`]).
+    pub(super) fn post(
+        &mut self,
+        kind: atrium::bus::Kind,
+        verb: &str,
+        f: &[(String, String)],
+        detail: &str,
+    ) {
         post_of_pane(
             Post {
                 windows: &self.windows,
@@ -259,6 +266,11 @@ impl RunState<'_> {
                 continue;
             }
             self.budget.interrupted.insert(id.0, now);
+            let session = pane_by_agent(&self.windows, id).and_then(|p| p.session_id.as_deref());
+            if self.world.cut_short(session) {
+                self.mods.turn_over(id.0, now);
+                continue;
+            }
             let Some(p) = pane_by_agent_mut(&mut self.windows, id) else {
                 continue;
             };

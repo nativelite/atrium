@@ -149,6 +149,25 @@ fn a_spent_budget_refuses_new_agents_and_holds_a_paused_pane() {
     assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 1);
 }
 
+/// A pane paused as stuck is not woken by a teammate's news, only by a send,
+/// and the news comes along with it.
+#[test]
+fn a_stuck_pane_waits_for_direction_and_not_for_news() {
+    let mut fx = Fx::new();
+    let (lead, lead_token) = fx.agent_pane("lead", None);
+    let (dev, _) = fx.agent_pane("dev", Some(lead));
+    let ops = operators(&[]);
+    let news =
+        r#""cmd":"bus","op":"pub","topic":"work","create":true,"fields":{"to":"dev","msg":"hi"}"#;
+    let said = fx.apply(&ops, &as_pane(&lead_token, news));
+    assert!(ok(&said), "{said}");
+    fx.mods.waiting_for_direction.insert(dev.0);
+    assert!(inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty());
+    let send = r#""cmd":"send","target":"dev","text":"try the other file""#;
+    assert!(ok(&fx.apply(&ops, &as_pane(&lead_token, send))));
+    assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 2);
+}
+
 /// A shared pane that outgrew what saves by being forked is remarked on once,
 /// at its prompt, to its parent; a small one, and one that is not shared, never.
 #[test]

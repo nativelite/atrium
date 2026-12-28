@@ -555,6 +555,10 @@ fn flush_one(
         if mods.budget.held(ps.target.0) {
             return Step::Keep;
         }
+        // Paused as stuck: a teammate's news waits, new direction does not.
+        if ps.origin == SendOrigin::BusWake && mods.waiting_for_direction.contains(&ps.target.0) {
+            return Step::Keep;
+        }
         // A pane whose mod takes its own deliveries (`ctl inbox`) is never
         // typed into: the item waits in the queue for the mod to collect it,
         // and the engine's own prompt queue decides when it starts a turn.
@@ -769,6 +773,13 @@ pub(crate) fn take_for(
         }
     });
     taken
+}
+
+/// Is anything but bus wakes queued for `target`?
+pub(super) fn has_send(pending: &[PendingSend], target: AgentId) -> bool {
+    pending
+        .iter()
+        .any(|ps| ps.target == target && ps.origin != SendOrigin::BusWake)
 }
 
 /// Bus wake lines handed to a pane this session: submitted into its pty, or

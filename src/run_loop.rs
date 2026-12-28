@@ -12,6 +12,7 @@ mod host;
 mod keys;
 mod resize;
 mod setup;
+mod stuck;
 mod teardown;
 
 #[cfg(test)]
@@ -137,6 +138,7 @@ struct RunState<'a> {
     /// [`RunState::lay_mod_reports`].
     mods: atrium::modstate::ModState,
     budget: budget::Watch,
+    stuck: stuck::Watch,
     /// Claude Code's own teams led from this session's panes: refreshed in
     /// [`RunState::refresh_agents`] while the overview is up, read by the
     /// overview's paint.
@@ -264,6 +266,8 @@ impl RunState<'_> {
         self.mod_health();
 
         self.budget_tick();
+
+        self.stuck_tick();
 
         self.resync_screen();
 

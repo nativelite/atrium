@@ -136,6 +136,7 @@ impl<'a> RunState<'a> {
                 atrium::budget::session_book().unwrap_or_default(),
             ),
             budget: Default::default(),
+            stuck: super::stuck::Watch::new(atrium::stuck::session_after()),
             teams: atrium::claude_teams::TeamWatch::new(),
         })
     }
@@ -165,6 +166,7 @@ fn publish_policy(
         claude_aliases: dedup_preserving_order(atrium::bind::session_claude_aliases()),
         build_jobs: atrium::buildpool::session_size(),
         memory_mb: atrium::memguard::fleet_mb(),
+        stuck_after: atrium::stuck::session_after(),
         trust: Some(trust),
         allow_ctl,
         max_depth,

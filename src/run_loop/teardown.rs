@@ -10,6 +10,7 @@ impl RunState<'_> {
             host: _,
             mods: _,
             budget: _,
+            stuck: _,
             teams: _,
             attention: _,
             ask: _,

@@ -569,6 +569,7 @@ mod tests {
             subagents_keep: None,
             captions: None,
             respawn_at: None,
+            stuck_after: None,
             budget_usd: None,
             budget_stop_after_min: None,
             context: None,

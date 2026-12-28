@@ -984,6 +984,15 @@ impl AgentState {
         Some(&self.sessions[*self.by_id.get(session_id)?].path)
     }
 
+    /// Does the session's transcript end at an interrupted turn? Its inferred
+    /// status goes on saying `working` then.
+    pub fn cut_short(&self, session_id: Option<&str>) -> bool {
+        session_id
+            .and_then(|id| self.transcript_for(id))
+            .and_then(|path| tail(path, 64 * 1024).ok())
+            .is_some_and(|text| crate::stuck::cut_short(&text))
+    }
+
     /// How many tokens the session's conversation holds, read from the end of
     /// its transcript. `None` when it is not known: no transcript yet, or no
     /// response within the part read.

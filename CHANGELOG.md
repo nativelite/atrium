@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `budget_stop_after_min` also pauses running agents, after telling them to save
   their work. Raised only at the keyboard (`Ctrl+A :` then `budget 60`); the count
   survives respawns and `atrium recover`.
+- **Stuck agents (off by default).** `"stuck_after": 5` in a fleet pauses a claude
+  agent that repeats a failing step with the same result, and asks its lead for
+  new direction. The next `ctl send` to it, or typing in its pane, lets it go on.
 
 ### Fixed
 - `atrium cost` priced a session as unknown when Claude Code had written a notice

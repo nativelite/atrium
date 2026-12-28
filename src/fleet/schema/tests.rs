@@ -722,3 +722,19 @@ fn a_budget_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
         assert!(err.contains(key), "{fleet}{agent}: {err}");
     }
 }
+
+#[test]
+fn stuck_after_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
+    let with = |key: &str| {
+        parse(&format!(
+            r#"{{ "fleets": {{ "a": {{ {key} "agents": [{{ "name": "x", "cmd": ["claude"] }}] }} }} }}"#
+        ))
+    };
+    assert_eq!(with("").unwrap().get("a").unwrap().stuck_after, None);
+    let f = with(r#""stuck_after": 5,"#).unwrap();
+    assert_eq!(f.get("a").unwrap().stuck_after, Some(5));
+    for bad in ["2", "21", "-1", "true", "\"5\""] {
+        let err = with(&format!(r#""stuck_after": {bad},"#)).unwrap_err();
+        assert!(err.contains("stuck_after"), "{bad}: {err}");
+    }
+}

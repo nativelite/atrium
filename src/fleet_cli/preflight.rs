@@ -352,21 +352,31 @@ pub(super) fn banner_lines(launch: &FleetLaunch, facts: &BannerFacts) -> Vec<Str
             ));
         }
     }
-    // What it may spend, and what is outside the count.
+    // What it may spend, when an agent is paused, and what neither reaches.
+    let mut claude_only = Vec::new();
     if let Some(line) = fleet.budget().describe() {
         out.push(format!("atrium fleet: {line}"));
-        let codex: Vec<String> = fleet
-            .agents
-            .iter()
-            .filter(|a| is_codex_agent(a))
-            .map(|a| fsan(&a.name))
-            .collect();
-        if !codex.is_empty() {
-            warnings.push(format!(
-                "the budget counts claude agents only — not what {} spends",
-                codex.join(", ")
-            ));
-        }
+        claude_only.push("the budget");
+    }
+    if let Some(n) = fleet.stuck_after {
+        out.push(format!(
+            "atrium fleet: an agent that repeats a failing step {n} times with the same result \
+             is paused"
+        ));
+        claude_only.push("stuck_after");
+    }
+    let codex: Vec<String> = fleet
+        .agents
+        .iter()
+        .filter(|a| is_codex_agent(a))
+        .map(|a| fsan(&a.name))
+        .collect();
+    if !codex.is_empty() && !claude_only.is_empty() {
+        warnings.push(format!(
+            "{}: claude agents only — not {}",
+            claude_only.join(" and "),
+            codex.join(", ")
+        ));
     }
     // The slash commands `ctl command` may deliver: each one is a grant to
     // every pane that can reach another, so the person approving sees the list.

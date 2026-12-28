@@ -695,6 +695,8 @@ fn windows_spelled(p: &str) -> bool {
 pub struct ModState {
     /// What the panes spent, and the limits on it.
     pub budget: crate::budget::Budget,
+    /// Panes paused as stuck ([`crate::stuck`]): bus wakes wait, a send does not.
+    pub waiting_for_direction: HashSet<usize>,
     panes: HashMap<usize, (Option<ModInfo>, PaneReport)>,
     answer_seq: u64,
     /// Panes whose context crossed `respawn_at` and were flagged; cleared when
@@ -902,6 +904,23 @@ impl ModState {
         (now_ms.saturating_sub(at) <= REPORT_STALE_MS).then_some(s)
     }
 
+    /// The pane's turn was interrupted: it is at its prompt. Nothing reports
+    /// that (no hook runs for it), and its transcript ends as if a turn had just
+    /// begun, so deliveries to it would wait. Holds for [`REPORT_STALE_MS`].
+    pub fn turn_over(&mut self, pane: usize, now_ms: u64) {
+        let (_, r) = self.panes.entry(pane).or_default();
+        r.status = Some((ModStatus::WaitingPrompt, now_ms));
+    }
+
+    /// The pane was prompted again: what [`ModState::turn_over`] said is over.
+    pub fn turn_begun(&mut self, pane: usize) {
+        if let Some((_, r)) = self.panes.get_mut(&pane) {
+            if r.status.is_some_and(|(s, _)| s == ModStatus::WaitingPrompt) {
+                r.status = None;
+            }
+        }
+    }
+
     /// Everything reported for the pane.
     pub fn report_for(&self, pane: usize) -> Option<&PaneReport> {
         self.panes.get(&pane).map(|(_, r)| r)
@@ -922,6 +941,7 @@ impl ModState {
     /// next process under this pane id starts with a clear queue.
     pub fn forget(&mut self, pane: usize) {
         self.budget.forget(pane);
+        self.waiting_for_direction.remove(&pane);
         self.panes.remove(&pane);
         self.expect.remove(&pane);
         self.aside.remove(&pane);

@@ -5,7 +5,7 @@ use super::panes::{
 };
 use super::reply::{audit_outcome, audit_reply, current_subs, reply_tree};
 use super::respawn::respawn;
-use super::sends::take_for;
+use super::sends::{has_send, take_for};
 use super::sends::{queue_send, PendingSend, SendOrigin, SentBy, MAX_PENDING_PER_TARGET};
 use super::spawn::spawn;
 use super::wake::bus_wakes;
@@ -814,6 +814,11 @@ pub(crate) fn inbox_items(
 ) -> Vec<ctl::InboxItem> {
     // Paused by the budget: what is queued waits until it is raised.
     if mods.budget.held(me.0) {
+        return Vec::new();
+    }
+    // Paused as stuck: a teammate's news waits for new direction, and comes
+    // along with it.
+    if mods.waiting_for_direction.contains(&me.0) && !has_send(pending, me) {
         return Vec::new();
     }
     let mut items: Vec<ctl::InboxItem> = take_for(pending, me)

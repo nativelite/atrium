@@ -113,6 +113,7 @@ The file is read **read-only**. atrium never writes it.
 | `respawn_at` | optional | A context-window fill, in percent, at which a claude pane that is at its prompt gets one `decision_needed` posted to its parent on the `atrium` topic ("checkpoint and respawn it?"), with the parent woken. Never a respawn by itself. Needs the mod. |
 | `budget_usd` | optional | What the whole fleet may spend, in dollars. **Off unless set.** See [Spending limits](#spending-limits). |
 | `budget_stop_after_min` | optional | With a budget: pause agents this many minutes after a limit is reached (`0` = at once). Absent, running agents go on. |
+| `stuck_after` | optional | Pause a claude agent that repeats a failing step this many times (3 to 20) with the same result, and tell its lead. **Off unless set.** See [Stuck agents](#stuck-agents). |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
 | `trust` | optional | The trust posture the whole fleet runs at. |
@@ -263,6 +264,31 @@ What the figure is, and is not:
 - An old conversation resumed into the fleet can bring its earlier cost along.
 - It limits agents that go wrong, not hostile ones: a program an agent runs can
   spend elsewhere.
+
+## Stuck agents
+
+Off unless you set it. `"stuck_after": 5` pauses a claude agent that is going in
+circles, and asks for new direction.
+
+- **What counts:** the same step failing with the same result 5 times within its
+  last 50 steps, whatever it tried in between. Times, clock readings and long
+  numbers are ignored; anything else that changes is progress, so a test run
+  going from 3 failures to 2 starts a new count. A step that *succeeds* with the
+  same result needs twice as many, almost in a row.
+- **What never counts:** waiting for teammates (`atrium ctl`), and polls that
+  succeed (a command with `sleep`, or `gh`).
+- **What happens:** its turn is interrupted and one decision is posted, with the
+  step and the last line of its result. It goes to the agent's parent; for an
+  agent of the fleet file, which has none, to the pane named `lead`; without
+  one, or when the lead itself is stuck, to you.
+- **What it waits for:** the next `atrium ctl send` to it, or you typing in its
+  pane. News from the bus waits until then. Nothing is killed, and it is judged
+  afresh from there.
+
+It reads the session's transcript, so it works without the mod. It looks at the
+agent's own steps, not at those of subagents run inside it, and codex agents are
+not watched. An agent that is wrong in a new way each time is not caught: this
+sees repetition, not judgement. `atrium recover` keeps the setting.
 
 ## Designate a lead
 

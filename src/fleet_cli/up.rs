@@ -486,6 +486,8 @@ fn approve(launch: &FleetLaunch) -> Result<Option<Teardown>, String> {
     if budget.on() {
         atrium::budget::set_session_book(budget);
     }
+    // And when an agent that goes in circles is paused.
+    atrium::stuck::set_session_after(fleet.stuck_after);
     // And whether the mod may spend a small model call on captions.
     atrium::modstate::set_session_captions(fleet.captions.unwrap_or(false));
     // And how its claude panes run the model's subagents.

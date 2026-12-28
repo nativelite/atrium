@@ -100,6 +100,9 @@ pub struct Fleet {
     /// `budget_stop_after_min`: pause agents this long after a limit is reached.
     /// Absent, they go on.
     pub budget_stop_after_min: Option<u64>,
+    /// `stuck_after`: pause a claude agent that repeats a step with the same
+    /// result this many times ([`crate::stuck`]). Absent, none is.
+    pub stuck_after: Option<usize>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
     /// context injection; present → [`crate::context::parse_block`] resolves the
     /// provider and share level tolerantly (unknown values warn to stderr and
@@ -451,6 +454,17 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         )?),
         None => None,
     };
+    let stuck_after = match get("stuck_after") {
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| crate::stuck::AFTER.contains(n))
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"stuck_after\" must be a number of repeats, 3..20")
+                })?,
+        ),
+        None => None,
+    };
     let subagents_keep =
         match get("subagents_keep") {
             Some(v) => Some(v.as_bool().ok_or_else(|| {
@@ -608,6 +622,7 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         respawn_at,
         budget_usd,
         budget_stop_after_min,
+        stuck_after,
         identity,
         context,
         topics,

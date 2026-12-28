@@ -92,6 +92,9 @@ fn recovery_notice(
             if let Some(mb) = p.memory_mb {
                 parts.push(format!("memory cap {mb} MB"));
             }
+            if let Some(n) = p.stuck_after {
+                parts.push(format!("stuck after {n}"));
+            }
             format!("atrium recover: restoring {}", parts.join(", "))
         }
         None => format!(
@@ -398,6 +401,7 @@ fn plan_resume(
         claude_aliases: p.claude_aliases.clone(),
         build_jobs: p.build_jobs,
         memory_mb: p.memory_mb,
+        stuck_after: p.stuck_after,
         trust: Some(trust),
         allow_ctl,
         max_depth,
@@ -709,6 +713,7 @@ fn resume_session(
         if let Some(mb) = p.memory_mb {
             atrium::memguard::set_fleet_mb(mb);
         }
+        atrium::stuck::set_session_after(p.stuck_after);
         // Guarded the way `fleet up` guards it: `planned_size` is `None` when the
         // pool is disabled or already inherited from an enclosing session, and
         // neither is a failure worth warning about.

@@ -59,6 +59,7 @@ pub mod session_store;
 pub mod signals;
 pub mod spawn;
 pub mod status_hooks;
+pub mod stuck;
 pub mod templates;
 pub mod theme;
 pub mod tile;

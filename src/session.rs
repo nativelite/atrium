@@ -122,6 +122,8 @@ pub struct PolicyRecord {
     pub build_jobs: Option<usize>,
     /// The session memory ceiling in MB (a fleet's `memory_mb`), if one was set.
     pub memory_mb: Option<u64>,
+    /// A fleet's `stuck_after` ([`crate::stuck`]), if one was set.
+    pub stuck_after: Option<usize>,
     /// The session trust ceiling every pane is capped at.
     pub trust: Option<crate::ctl::TrustMode>,
     /// Was the ctl control plane bound for this session?
@@ -319,6 +321,7 @@ fn policy_to_json(p: &PolicyRecord) -> Value {
         ("deny".to_string(), str_array(&p.deny)),
         ("claude_aliases".to_string(), str_array(&p.claude_aliases)),
         ("build_jobs".to_string(), opt_num(p.build_jobs)),
+        ("stuck_after".to_string(), opt_num(p.stuck_after)),
         (
             "memory_mb".to_string(),
             p.memory_mb
@@ -597,6 +600,7 @@ fn policy_from_json(v: Option<&Value>) -> Option<Option<PolicyRecord>> {
         claude_aliases: deny_list(get(o, "claude_aliases"))?,
         build_jobs: opt_usize(get(o, "build_jobs")),
         memory_mb: opt_u64(get(o, "memory_mb")),
+        stuck_after: opt_usize(get(o, "stuck_after")).filter(|n| crate::stuck::AFTER.contains(n)),
         trust: mode_of(get(o, "trust")),
         allow_ctl: bool_or(get(o, "allow_ctl"), false),
         max_depth: usize_or(get(o, "max_depth"), crate::ctl::DEFAULT_MAX_DEPTH),
@@ -778,6 +782,7 @@ mod tests {
             claude_aliases: vec!["claude2".to_string()],
             build_jobs: Some(10),
             memory_mb: Some(32768),
+            stuck_after: Some(5),
             trust: Some(crate::ctl::TrustMode::Auto),
             allow_ctl: true,
             max_depth: 6,
@@ -982,6 +987,7 @@ mod tests {
         assert_eq!(pol.claude_aliases, vec!["claude2".to_string()]);
         assert_eq!(pol.build_jobs, Some(10));
         assert_eq!(pol.memory_mb, Some(32768));
+        assert_eq!(pol.stuck_after, Some(5));
         assert_eq!(pol.trust, Some(crate::ctl::TrustMode::Auto));
         assert!(pol.allow_ctl);
         assert_eq!(pol.max_depth, 6);
