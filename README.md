@@ -347,7 +347,8 @@ on `SIGTERM`, `SIGINT` or `SIGHUP` (on Windows, Ctrl+C, Ctrl+Break or its
 console closing), through the same teardown as an attached session. Start it
 in a session of its own (`setsid`, a service unit, a container's init) if it
 should outlive the shell that started it (on unix, `nohup` also keeps it from
-ending on `SIGHUP`: one that was ignored when atrium started stays ignored).
+ending on `SIGHUP`: headless, one that was ignored when atrium started stays
+ignored. With a terminal, closing it ends the session, `nohup` or not).
 
 **Attaching** to a headless session (unix): start it `--attachable`, and
 `atrium attach` opens your terminal on it, to watch and type, until `Ctrl+A d`

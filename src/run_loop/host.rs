@@ -214,6 +214,7 @@ impl Host<'_> {
 /// through the teardown. [`Host::arm`] does the same when the loop starts;
 /// arming twice installs once.
 pub(crate) fn arm_headless() {
+    atrium::signals::no_terminal();
     #[cfg(windows)]
     console::install();
 }

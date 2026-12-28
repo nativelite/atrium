@@ -22,24 +22,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Set from the signal handler; read by the event loop.
 static TERMINATING: AtomicBool = AtomicBool::new(false);
 
+/// `SIGHUP`, kept apart: whether it ends the session depends on the session.
+static HUNG_UP: AtomicBool = AtomicBool::new(false);
+
+/// `SIGHUP` was already ignored when [`install`] ran (`nohup`).
+static HUP_WAS_IGNORED: AtomicBool = AtomicBool::new(false);
+
+/// This session has no terminal to lose ([`no_terminal`]).
+static NO_TERMINAL: AtomicBool = AtomicBool::new(false);
+
 /// Has a termination signal arrived? The event loop breaks when this is true.
 pub fn terminating() -> bool {
-    TERMINATING.load(Ordering::Relaxed)
+    let hung_up = HUNG_UP.load(Ordering::Relaxed)
+        && !(NO_TERMINAL.load(Ordering::Relaxed) && HUP_WAS_IGNORED.load(Ordering::Relaxed));
+    hung_up || TERMINATING.load(Ordering::Relaxed)
+}
+
+/// Say that this session is headless: a `SIGHUP` ignored at start stays
+/// ignored. With a terminal it never does, because a closed window has to end
+/// the session however atrium was started.
+pub fn no_terminal() {
+    NO_TERMINAL.store(true, Ordering::Relaxed);
 }
 
 /// Install handlers for the signals that mean "the session is over".
 ///
 /// Idempotent, and safe to call before the terminal is put in raw mode.
-///
-/// A `SIGHUP` that was already ignored (`nohup`) does not end the session: that
-/// is what the person who started it asked for.
 pub fn install() {
     sys::install();
 }
 
 #[cfg(unix)]
 mod sys {
-    use super::{Ordering, TERMINATING};
+    use super::{Ordering, HUNG_UP, HUP_WAS_IGNORED, TERMINATING};
 
     /// Controlling terminal went away — a closed window or tab. This is the one
     /// that bit us.
@@ -58,15 +73,16 @@ mod sys {
     }
 
     /// The whole handler: one relaxed store. Nothing here allocates, locks, or
-    /// touches the terminal, so it is safe in async-signal context.
-    extern "C" fn on_term(_signum: i32) {
-        TERMINATING.store(true, Ordering::Relaxed);
+    /// touches the terminal, so it is safe in async-signal context. Being a
+    /// handler, `exec` resets it to the default: panes never inherit an ignored
+    /// `SIGHUP`, and still die when their own terminal hangs up.
+    extern "C" fn on_term(signum: i32) {
+        if signum == SIGHUP {
+            HUNG_UP.store(true, Ordering::Relaxed);
+        } else {
+            TERMINATING.store(true, Ordering::Relaxed);
+        }
     }
-
-    /// Stands in for an inherited `SIG_IGN`: atrium disregards the signal, and,
-    /// unlike `SIG_IGN`, a handler is reset to the default by `exec`, so panes
-    /// still die when their own terminal hangs up.
-    extern "C" fn on_ignored(_signum: i32) {}
 
     /// `SIG_IGN` is `(void *) 1`.
     const SIG_IGN: usize = 1;
@@ -75,21 +91,14 @@ mod sys {
     const SIG_ERR: usize = usize::MAX;
 
     pub fn install() {
-        let term = on_term as extern "C" fn(i32) as usize;
-        let ignored = on_ignored as extern "C" fn(i32) as usize;
+        // `signal()` only reports the old disposition by replacing it.
+        // SAFETY: setting a disposition to SIG_IGN.
+        if unsafe { signal(SIGHUP, SIG_IGN) } == SIG_IGN {
+            HUP_WAS_IGNORED.store(true, Ordering::Relaxed);
+        }
+        let h = on_term as extern "C" fn(i32) as usize;
         for sig in [SIGHUP, SIGINT, SIGTERM] {
-            let mut h = term;
-            if sig == SIGHUP {
-                // `signal()` only reports the old disposition by replacing it.
-                // SAFETY: setting a disposition to SIG_IGN.
-                let before = unsafe { signal(sig, SIG_IGN) };
-                // `ignored`: an earlier `install()` already found it ignored.
-                if before == SIG_IGN || before == ignored {
-                    h = ignored;
-                }
-            }
-            // SAFETY: both handlers are async-signal-safe: one stores to a
-            // static atomic, the other does nothing.
+            // SAFETY: installing a handler that only stores to a static atomic.
             let prev = unsafe { signal(sig, h) };
             if prev == SIG_ERR {
                 // Do not swallow this. A failed install leaves the disposition at
