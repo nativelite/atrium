@@ -695,6 +695,8 @@ fn windows_spelled(p: &str) -> bool {
 pub struct ModState {
     /// What the panes spent, and the limits on it.
     pub budget: crate::budget::Budget,
+    /// The checks that make a board item DONE ([`crate::proof`]).
+    pub proof: crate::proof::Proofs,
     /// Panes paused as stuck ([`crate::stuck`]): bus wakes wait, a send does not.
     pub waiting_for_direction: HashSet<usize>,
     /// Panes atrium sent an Esc. Claude Code then holds what a mod submits until

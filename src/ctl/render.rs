@@ -307,13 +307,13 @@ fn render_entry_line(key: &str, entry: &Value, color: bool) -> String {
 /// Shared by the CLI board view and the in-chrome board panel.
 pub fn status_sgr(status: &str) -> &'static str {
     let s = status.to_ascii_lowercase();
-    if s.contains("done") || s.contains("ship") || s.contains("complete") || s == "ok" {
+    if crate::proof::reads_done(&s) {
         "\x1b[38;5;10m" // green
     } else if s.contains("block") || s.contains("fail") || s.contains("stuck") {
         "\x1b[38;5;9m" // red
     } else if s.contains("wip") || s.contains("progress") || s.contains("working") {
         "\x1b[38;5;14m" // cyan
-    } else if s.contains("wait") || s.contains("todo") || s.contains("pending") {
+    } else if s.contains("wait") || s.contains("todo") || s.contains("pending") || s == "checking" {
         "\x1b[38;5;11m" // amber
     } else {
         "\x1b[0m"
@@ -335,7 +335,7 @@ pub fn hyperlink(url: &str, label: &str) -> String {
 /// in-progress/waiting, `·` otherwise. Pair with [`status_sgr`] for color.
 pub fn status_glyph(status: &str) -> &'static str {
     let s = status.to_ascii_lowercase();
-    if s.contains("done") || s.contains("ship") || s.contains("complete") || s == "ok" {
+    if crate::proof::reads_done(&s) {
         "\u{25CF}" // ●
     } else if s.contains("block") || s.contains("fail") || s.contains("stuck") {
         "\u{25CB}" // ○
@@ -345,6 +345,7 @@ pub fn status_glyph(status: &str) -> &'static str {
         || s.contains("wait")
         || s.contains("todo")
         || s.contains("pending")
+        || s == "checking"
     {
         "\u{25D0}" // ◐
     } else {

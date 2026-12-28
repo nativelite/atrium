@@ -10,6 +10,7 @@
 mod budget;
 mod host;
 mod keys;
+mod proof;
 mod resize;
 mod setup;
 mod stuck;
@@ -139,6 +140,7 @@ struct RunState<'a> {
     mods: atrium::modstate::ModState,
     budget: budget::Watch,
     stuck: stuck::Watch,
+    proof: proof::Watch,
     /// Claude Code's own teams led from this session's panes: refreshed in
     /// [`RunState::refresh_agents`] while the overview is up, read by the
     /// overview's paint.
@@ -181,6 +183,7 @@ impl RunState<'_> {
         if self.safety_net.tick(
             &self.windows,
             self.launch.job,
+            self.proof.pid(),
             &mut self.ctl_audit,
             &mut self.bus,
             &mut self.flash,
@@ -268,6 +271,8 @@ impl RunState<'_> {
         self.budget_tick();
 
         self.stuck_tick();
+
+        self.proof_tick();
 
         self.resync_screen();
 

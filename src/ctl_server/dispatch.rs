@@ -1815,7 +1815,17 @@ fn board(
         .or_else(|| Some("operator".to_string()));
     match op {
         ctl::BoardOp::Set { key, fields } => {
-            let e = board.set(&key, &fields, by.as_deref(), agsess::sessions::now_ms());
+            let by = by.as_deref().unwrap_or("operator");
+            let resolve = |commit: &str| {
+                let here = std::env::current_dir().map_err(|e| e.to_string())?;
+                atrium::proof::run::resolve(&here, commit)
+            };
+            let proof = &mut cx.mods.proof;
+            let fields = match proof.set(&key, &fields, board.get(&key), by, &resolve) {
+                Ok(fields) => fields,
+                Err(why) => return ctl::reply_err(&why),
+            };
+            let e = board.set(&key, &fields, Some(by), agsess::sessions::now_ms());
             ctl::reply_board_entry(&key, Some(atrium::board::entry_to_value(&e)))
         }
         ctl::BoardOp::Get { key } => {
@@ -1825,6 +1835,7 @@ fn board(
         ctl::BoardOp::List => ctl::reply_board_list(atrium::board::entries_to_value(&board.list())),
         ctl::BoardOp::Del { key } => {
             let deleted = board.del(&key);
+            cx.mods.proof.forget(&key);
             ctl::reply_board_del(&key, deleted)
         }
         ctl::BoardOp::Claim { key, ttl_ms } => {
@@ -1833,7 +1844,32 @@ fn board(
             // board's DEFAULT_LEASE_MS unless the caller set --ttl.
             let owner = by.as_deref().unwrap_or("operator");
             let ttl = ttl_ms.unwrap_or(atrium::board::DEFAULT_LEASE_MS);
-            let outcome = board.claim(&key, owner, ttl, agsess::sessions::now_ms());
+            let now = agsess::sessions::now_ms();
+            let was = board.get(&key).cloned();
+            let mine = was
+                .as_ref()
+                .is_some_and(|e| e.claimed_by.as_deref() == Some(owner));
+            // Finished work atrium is checking is not up for grabs.
+            if cx.mods.proof.holds(&key) && !mine {
+                let outcome = atrium::board::Claim::Denied {
+                    holder: "atrium (checking it)".to_string(),
+                    lease_ms: now + atrium::board::DEFAULT_LEASE_MS,
+                };
+                return ctl::reply_board_claim(&key, &outcome);
+            }
+            let renewed = mine && was.as_ref().is_some_and(|e| now < e.lease_ms);
+            let mut outcome = board.claim(&key, owner, ttl, now);
+            if let (atrium::board::Claim::Granted(e), false) = (&mut outcome, renewed) {
+                if let Some(fields) = cx.mods.proof.claimed(was.as_ref()) {
+                    let lease = e.lease_ms;
+                    board.set(&key, &fields, None, now);
+                    if let atrium::board::Claim::Granted(again) =
+                        board.claim(&key, owner, lease.saturating_sub(now), now)
+                    {
+                        *e = again;
+                    }
+                }
+            }
             ctl::reply_board_claim(&key, &outcome)
         }
         ctl::BoardOp::Release { key } => {

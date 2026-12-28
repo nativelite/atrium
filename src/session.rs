@@ -124,6 +124,8 @@ pub struct PolicyRecord {
     pub memory_mb: Option<u64>,
     /// A fleet's `stuck_after` ([`crate::stuck`]), if one was set.
     pub stuck_after: Option<usize>,
+    /// A fleet's `done_check` ([`crate::proof`]), if one was set.
+    pub done_check: Option<crate::proof::Check>,
     /// The session trust ceiling every pane is capped at.
     pub trust: Option<crate::ctl::TrustMode>,
     /// Was the ctl control plane bound for this session?
@@ -322,6 +324,12 @@ fn policy_to_json(p: &PolicyRecord) -> Value {
         ("claude_aliases".to_string(), str_array(&p.claude_aliases)),
         ("build_jobs".to_string(), opt_num(p.build_jobs)),
         ("stuck_after".to_string(), opt_num(p.stuck_after)),
+        (
+            "done_check".to_string(),
+            p.done_check
+                .as_ref()
+                .map_or(Value::Null, crate::proof::Check::to_json),
+        ),
         (
             "memory_mb".to_string(),
             p.memory_mb
@@ -601,6 +609,11 @@ fn policy_from_json(v: Option<&Value>) -> Option<Option<PolicyRecord>> {
         build_jobs: opt_usize(get(o, "build_jobs")),
         memory_mb: opt_u64(get(o, "memory_mb")),
         stuck_after: opt_usize(get(o, "stuck_after")).filter(|n| crate::stuck::AFTER.contains(n)),
+        // A guard: present but unreadable must not become "no check".
+        done_check: match get(o, "done_check") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(crate::proof::Check::from_json(v)?),
+        },
         trust: mode_of(get(o, "trust")),
         allow_ctl: bool_or(get(o, "allow_ctl"), false),
         max_depth: usize_or(get(o, "max_depth"), crate::ctl::DEFAULT_MAX_DEPTH),
@@ -783,6 +796,11 @@ mod tests {
             build_jobs: Some(10),
             memory_mb: Some(32768),
             stuck_after: Some(5),
+            done_check: Some(crate::proof::Check {
+                command: "cargo test".to_string(),
+                minutes: 20,
+                base: "/w".to_string(),
+            }),
             trust: Some(crate::ctl::TrustMode::Auto),
             allow_ctl: true,
             max_depth: 6,

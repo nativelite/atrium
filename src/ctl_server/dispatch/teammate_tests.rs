@@ -173,6 +173,70 @@ fn a_stuck_pane_waits_for_direction_and_not_for_news() {
     assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 2);
 }
 
+/// With a `done_check`, no agent's word makes an item DONE, and one being
+/// checked is not handed to the next agent that asks for work.
+#[test]
+fn a_board_item_is_not_done_on_an_agents_word_and_is_kept_while_checked() {
+    let mut fx = Fx::new();
+    let (_, dev) = fx.agent_pane("dev", None);
+    let (_, other) = fx.agent_pane("other", None);
+    let ops = operators(&[]);
+    let set = |f: &str| format!(r#""cmd":"board","op":"set","key":"m1","fields":{{{f}}}"#);
+    let claim = r#""cmd":"board","op":"claim","key":"m1""#;
+    // Off, as ever.
+    assert!(ok(
+        &fx.apply(&ops, &as_pane(&dev, &set(r#""status":"DONE""#)))
+    ));
+    assert!(fx.board.del("m1"));
+    fx.mods.proof = atrium::proof::Proofs::new(Some(atrium::proof::Check {
+        command: "true".to_string(),
+        minutes: 1,
+        base: String::new(),
+    }));
+    for bad in [
+        r#""status":"DONE""#,
+        r#""status":"DONE","commit":"HEAD""#,
+        r#""status":"DONE","commit":"0123456789abcdef0123456789abcdef01234567""#,
+        r#""check":"passed""#,
+    ] {
+        let said = fx.apply(&ops, &as_pane(&dev, &set(bad)));
+        assert!(!ok(&said), "{bad}: {said}");
+    }
+    assert!(fx.board.get("m1").is_none(), "a refusal writes nothing");
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, claim))));
+    let sha = "a".repeat(40);
+    let done = [
+        ("status".to_string(), "DONE".to_string()),
+        ("commit".to_string(), sha.clone()),
+    ];
+    let whole = |_: &str| Ok(sha.clone());
+    let cur = fx.board.get("m1").cloned();
+    let fields = fx.mods.proof.set("m1", &done, cur.as_ref(), "dev", &whole);
+    fx.board.set("m1", &fields.unwrap(), Some("dev"), 1);
+    // Its lease ran out while the check ran: still not free.
+    fx.board.claim("m1", "dev", 0, 1);
+    let said = fx.apply(&ops, &as_pane(&other, claim)).to_string();
+    assert!(said.contains("checking it"), "{said}");
+    let ticket = fx.mods.proof.next().unwrap().ticket;
+    let pass = atrium::proof::Verdict {
+        passed: true,
+        how: String::new(),
+        last: String::new(),
+    };
+    let (_, fields) = fx.mods.proof.settle(ticket, &pass).unwrap();
+    fx.board.set("m1", &fields, Some("atrium"), 2);
+    // Claimed anew, it is open work again.
+    let said = fx.apply(&ops, &as_pane(&other, claim)).to_string();
+    let e = fx.board.get("m1").unwrap();
+    assert_eq!(
+        e.fields.get("status").map(String::as_str),
+        Some("WIP"),
+        "{said}"
+    );
+    assert!(!e.fields.contains_key("check") && e.claimed_by.as_deref() == Some("other"));
+    assert!(said.contains("WIP"), "{said}");
+}
+
 /// A shared pane that outgrew what saves by being forked is remarked on once,
 /// at its prompt, to its parent; a small one, and one that is not shared, never.
 #[test]

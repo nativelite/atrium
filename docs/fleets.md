@@ -114,6 +114,8 @@ The file is read **read-only**. atrium never writes it.
 | `budget_usd` | optional | What the whole fleet may spend, in dollars. **Off unless set.** See [Spending limits](#spending-limits). |
 | `budget_stop_after_min` | optional | With a budget: pause agents this many minutes after a limit is reached (`0` = at once). Absent, running agents go on. |
 | `stuck_after` | optional | Pause a claude agent that repeats a failing step this many times (3 to 20) with the same result, and tell its lead. **Off unless set.** See [Stuck agents](#stuck-agents). |
+| `done_check` | optional | A command atrium runs on an item's commit before the board says `DONE`, such as `"cargo test"`. **Off unless set.** Needs `allow_ctl` and a git repository. See [Proven done](#proven-done). |
+| `done_check_min` | optional | How many minutes that command may take, 1 to 600 (default 30). |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
 | `trust` | optional | The trust posture the whole fleet runs at. |
@@ -290,6 +292,59 @@ It reads the session's transcript, so it works without the mod. It looks at the
 agent's own steps, not at those of subagents run inside it, and codex agents are
 not watched. An agent that is wrong in a new way each time is not caught: this
 sees repetition, not judgement. `atrium recover` keeps the setting.
+
+## Proven done
+
+Off unless you set it. With it, a board item reads `DONE` only after atrium
+itself ran your check on the commit the item names, and it passed:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "done_check_min": 20 }
+```
+
+1. An agent commits and says `atrium ctl board set <item> status=DONE
+   commit=<sha>`, as before. Any status the board shows as done (`shipped`,
+   `complete`, …) counts. Without a commit of this repository it is refused, and
+   told what to do.
+2. The item reads `CHECKING`. Nobody else can claim it meanwhile.
+3. atrium checks that commit out in a folder of its own and runs the command
+   there. Work that was not committed is not in it.
+4. **It passes:** the item reads `DONE`, with `check=passed <commit> in 41s`, and
+   the lead is told. **It fails, or takes too long:** it reads `CHECK-FAILED`,
+   and the agent and its lead get the last lines of the output. Setting `DONE`
+   again checks again.
+
+Naming another commit, or a new claim, makes an old result void. A commit that
+passed for an item is not run a second time. `atrium recover` keeps the setting
+and runs a check again that was cut short.
+
+**The command** is one line for the shell (`sh -c`, or `cmd /C` on Windows), and
+only this file sets it: no `atrium ctl` command can change or skip it. It runs in
+the folder of the checkout that matches the one you launched from.
+`ATRIUM_ITEM` and `ATRIUM_COMMIT` are set, so a script can treat items
+differently.
+
+Checks run one at a time, and cargo builds in them use the session's
+shared build limit. The checkout is fresh, so a check takes as long as a
+clean build: install what the project needs (`"npm ci && npm test"`), and for
+cargo consider a build folder that is kept
+(`"CARGO_TARGET_DIR=$HOME/.cache/my-check cargo test"`). Files git ignores, such
+as `.env`, are not there. Cargo dependencies in folders beside the repository
+are used as they are on disk.
+
+**What it does not promise:**
+
+- The agents write the code *and* the tests. A commit that weakens the project's
+  own test script passes a weaker check. Reviews are for that; a command that
+  does not come from the repository, such as a script in your home folder, is
+  harder to weaken.
+- The command runs code the agents wrote, as you, and without their permission
+  prompts. Do not set it for agents you would not let run the tests themselves.
+- Agents run as your user. One that set out to could edit atrium's files on disk.
+- Only the board is held to it. An agent can still *say* it is done on the bus;
+  the lead should go by the board.
+- One repository: the one you launched from. An item that has no commit there
+  cannot be `DONE`; give it another status, such as `REVIEWED`.
 
 ## Designate a lead
 

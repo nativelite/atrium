@@ -50,6 +50,23 @@ impl Watch {
     }
 }
 
+/// The pane a fleet calls its lead.
+pub(super) fn pane_named_lead(windows: &[Window]) -> Option<&Pane> {
+    let mut panes = windows.iter().flat_map(|w| &w.panes);
+    panes.find(|q| q.role.as_deref() == Some("lead") && !q.exited)
+}
+
+/// Who gives a pane direction: its parent; for a fleet's own agents, which have
+/// none, the pane named `lead`; else nobody, which is the human.
+pub(super) fn lead_of(windows: &[Window], id: AgentId) -> Option<String> {
+    pane_by_agent(windows, id)
+        .and_then(|p| p.parent)
+        .and_then(|up| pane_by_agent(windows, up))
+        .or_else(|| pane_named_lead(windows))
+        .filter(|q| q.agent_id != id && !q.exited)
+        .map(|q| pane_label(q.agent_id, q.role.as_deref()))
+}
+
 impl RunState<'_> {
     pub(super) fn stuck_tick(&mut self) {
         let Some(after) = self.stuck.after else {
@@ -166,17 +183,7 @@ impl RunState<'_> {
             return;
         };
         let me = pane_label(id, p.role.as_deref());
-        // Who is to give it direction: its parent; for a fleet's own agents,
-        // which have none, the pane named `lead`; else the human.
-        let to = p
-            .parent
-            .and_then(|up| pane_by_agent(&self.windows, up))
-            .or_else(|| {
-                let mut panes = self.windows.iter().flat_map(|w| &w.panes);
-                panes.find(|q| q.role.as_deref() == Some("lead"))
-            })
-            .filter(|q| q.agent_id != id && !q.exited)
-            .map(|q| pane_label(q.agent_id, q.role.as_deref()));
+        let to = lead_of(&self.windows, id);
         self.stuck.paused.insert(
             id.0,
             Pause {

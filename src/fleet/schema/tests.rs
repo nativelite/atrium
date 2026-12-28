@@ -738,3 +738,35 @@ fn stuck_after_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
         assert!(err.contains("stuck_after"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn done_check_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
+    let with = |key: &str| {
+        parse(&format!(
+            r#"{{ "fleets": {{ "a": {{ {key} "agents": [{{ "name": "x", "cmd": ["claude"] }}] }} }} }}"#
+        ))
+    };
+    let check = |key: &str| {
+        let f = with(key).unwrap();
+        f.get("a")
+            .unwrap()
+            .done_check(std::path::Path::new("/r/proj"))
+    };
+    assert_eq!(check(""), None);
+    let c = check(r#""done_check": "make test","#).unwrap();
+    assert_eq!((c.command.as_str(), c.minutes), ("make test", 30));
+    assert!(c.base.ends_with(".atrium-worktrees"), "{}", c.base);
+    let c = check(r#""done_check": "t", "done_check_min": 5, "worktree_base": "/wt","#).unwrap();
+    assert_eq!((c.minutes, c.base.as_str()), (5, "/wt"));
+    for bad in [
+        r#""done_check": """#,
+        r#""done_check": ["t"]"#,
+        r#""done_check": "a\nb""#,
+        r#""done_check_min": 5"#,
+        r#""done_check": "t", "done_check_min": 0"#,
+        r#""done_check": "t", "done_check_min": 601"#,
+    ] {
+        let err = with(&format!("{bad},")).unwrap_err();
+        assert!(err.contains("done_check"), "{bad}: {err}");
+    }
+}

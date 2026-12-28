@@ -1,0 +1,322 @@
+//! Proven done: a board item reads `DONE` only once atrium itself ran the
+//! fleet's check on the commit the item names. Off unless the fleet file sets
+//! `done_check`.
+//!
+//! The command comes from that file alone: no ctl verb, board field or bus event
+//! can set, change or skip it. It runs in a throwaway checkout of the commit
+//! ([`run`]), so work that was not committed cannot make it pass.
+//!
+//! [`Proofs`] is the rule, with no clock, process or repository in it. What an
+//! item's result is stays on the board itself, in the `status` and `check`
+//! fields, which only atrium writes: that is what a recovered session goes by.
+
+pub mod run;
+
+use std::collections::BTreeMap;
+
+use json::{Number, Value};
+
+use crate::board::Entry;
+
+/// How long a check may take unless the fleet says otherwise.
+pub const DEFAULT_MIN: u64 = 30;
+/// What `done_check_min` may be.
+pub const MINUTES: std::ops::RangeInclusive<u64> = 1..=600;
+
+/// The state between an agent's `DONE` and atrium's.
+pub const CHECKING: &str = "CHECKING";
+pub const DONE: &str = "DONE";
+pub const FAILED: &str = "CHECK-FAILED";
+/// What an item goes back to when it is claimed anew.
+const REOPENED: &str = "WIP";
+/// The field only atrium writes.
+const FIELD: &str = "check";
+const UNDER_WAY: &str = "atrium is checking this commit and sets DONE itself";
+const HOW: &str = "commit your work, then: atrium ctl board set <item> status=DONE commit=<sha>";
+
+/// The fleet's check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// A line for the shell (`sh -c`; `cmd /C` on Windows).
+    pub command: String,
+    pub minutes: u64,
+    /// Where its checkouts go: the fleet's worktree base.
+    pub base: String,
+}
+
+impl Check {
+    /// Its terms, for the launch banner and the recovery notice.
+    pub fn describe(&self) -> String {
+        format!(
+            "a board item is DONE only once this passes on its commit (at most {} min; it runs \
+             as you, outside the agents' permissions): {}",
+            self.minutes,
+            crate::fleet::sanitize(&self.command)
+        )
+    }
+
+    pub fn to_json(&self) -> Value {
+        let s = |v: &str| Value::String(v.to_string());
+        Value::Object(vec![
+            ("command".to_string(), s(&self.command)),
+            (
+                "minutes".to_string(),
+                Value::Number(Number::Int(self.minutes as i64)),
+            ),
+            ("base".to_string(), s(&self.base)),
+        ])
+    }
+
+    /// `None` when any of it is missing or damaged.
+    pub fn from_json(v: &Value) -> Option<Check> {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        Some(Check {
+            command: s("command").filter(|c| !c.trim().is_empty())?,
+            minutes: v
+                .get("minutes")
+                .and_then(Value::as_i64)
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|n| MINUTES.contains(n))?,
+            base: s("base")?,
+        })
+    }
+}
+
+/// Does a status claim the work is finished? The words the board shows as done.
+pub fn reads_done(status: &str) -> bool {
+    let s = status.to_ascii_lowercase();
+    s.contains("done") || s.contains("ship") || s.contains("complete") || s == "ok"
+}
+
+/// A check waiting or running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub ticket: u64,
+    pub key: String,
+    /// The full commit.
+    pub sha: String,
+    /// Who said it was done, as the board names them.
+    pub by: String,
+}
+
+/// How a check went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    pub passed: bool,
+    /// `in 12s`, `exit 1 after 4s`, `took longer than 30 min`.
+    pub how: String,
+    /// The end of its output.
+    pub last: String,
+}
+
+pub type Fields = Vec<(String, String)>;
+
+fn field(k: &str, v: &str) -> (String, String) {
+    (k.to_string(), v.to_string())
+}
+
+fn passed_text(sha: &str, how: &str) -> String {
+    format!("passed {} {how}", &sha[..sha.len().min(12)])
+}
+
+fn of<'a>(e: Option<&'a Entry>, k: &str) -> &'a str {
+    e.and_then(|e| e.fields.get(k)).map_or("", String::as_str)
+}
+
+/// The session's checks.
+#[derive(Debug, Default)]
+pub struct Proofs {
+    check: Option<Check>,
+    jobs: BTreeMap<String, Job>,
+    /// What passed, by item and commit: not run again.
+    passed: BTreeMap<(String, String), String>,
+    tickets: u64,
+}
+
+impl Proofs {
+    pub fn new(check: Option<Check>) -> Proofs {
+        Proofs {
+            check,
+            ..Proofs::default()
+        }
+    }
+
+    pub fn check(&self) -> Option<&Check> {
+        self.check.as_ref()
+    }
+
+    /// What to write for a `board set` of `fields` on `key`, or why not.
+    /// `resolve` turns what was given as a commit into the full id.
+    pub fn set(
+        &mut self,
+        key: &str,
+        fields: &[(String, String)],
+        cur: Option<&Entry>,
+        by: &str,
+        resolve: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<Fields, String> {
+        if self.check.is_none() {
+            return Ok(fields.to_vec());
+        }
+        if fields.iter().any(|(k, _)| k == FIELD) {
+            return Err(format!(
+                "`{FIELD}` is atrium's: it says how this fleet's done_check went"
+            ));
+        }
+        // As the board does: the last of two wins.
+        let given = |k: &str| fields.iter().rev().find(|(f, _)| f == k);
+        let given = |k: &str| given(k).map(|(_, v)| v.trim());
+        let was = of(cur, "status");
+        let status = given("status").unwrap_or(was);
+        if status.eq_ignore_ascii_case(CHECKING) && was != CHECKING {
+            return Err(format!(
+                "{CHECKING} is atrium's to set. When the work is finished, {HOW}"
+            ));
+        }
+        if !reads_done(status) && !status.eq_ignore_ascii_case(CHECKING) {
+            let mut out = fields.to_vec();
+            if given("status").is_some() {
+                self.jobs.remove(key);
+                out.push(field(FIELD, ""));
+            }
+            return Ok(out);
+        }
+        if given("status").is_none() && given("commit").is_none() {
+            return Ok(fields.to_vec());
+        }
+        let commit = given("commit").unwrap_or(of(cur, "commit"));
+        if commit.is_empty() {
+            return Err(format!(
+                "{key} needs the commit the work is in: atrium checks it before the item is DONE. \
+                 {HOW}"
+            ));
+        }
+        let sha = resolve(commit).map_err(|why| format!("{why}. {HOW}"))?;
+        let mut out: Fields = fields
+            .iter()
+            .filter(|(k, _)| k != "status" && k != "commit")
+            .cloned()
+            .collect();
+        out.push(field("commit", &sha));
+        let id = (key.to_string(), sha);
+        if let Some(text) = self.passed.get(&id) {
+            self.jobs.remove(key);
+            out.push(field("status", DONE));
+            out.push(field(FIELD, text));
+        } else {
+            if self.jobs.get(key).map(|j| &j.sha) != Some(&id.1) {
+                self.queue(id.0, id.1, by);
+            }
+            out.push(field("status", CHECKING));
+            out.push(field(FIELD, UNDER_WAY));
+        }
+        Ok(out)
+    }
+
+    fn queue(&mut self, key: String, sha: String, by: &str) {
+        self.tickets += 1;
+        let job = Job {
+            ticket: self.tickets,
+            key: key.clone(),
+            sha,
+            by: by.to_string(),
+        };
+        self.jobs.insert(key, job);
+    }
+
+    /// Is the item with atrium just now, and not to be claimed?
+    pub fn holds(&self, key: &str) -> bool {
+        self.jobs.contains_key(key)
+    }
+
+    /// What a new claim of an item that was `was` writes: the old result is void.
+    pub fn claimed(&mut self, was: Option<&Entry>) -> Option<Fields> {
+        self.check.as_ref()?;
+        reads_done(of(was, "status")).then(|| vec![field("status", REOPENED), field(FIELD, "")])
+    }
+
+    /// The item is gone.
+    pub fn forget(&mut self, key: &str) {
+        self.jobs.remove(key);
+    }
+
+    /// The check to run next.
+    pub fn next(&self) -> Option<&Job> {
+        self.jobs.values().min_by_key(|j| j.ticket)
+    }
+
+    /// Is this check still wanted?
+    pub fn wants(&self, ticket: u64) -> bool {
+        self.jobs.values().any(|j| j.ticket == ticket)
+    }
+
+    /// A check is over: its job, and what to write on the item. `None` when it
+    /// is no longer wanted.
+    pub fn settle(&mut self, ticket: u64, v: &Verdict) -> Option<(Job, Fields)> {
+        let key = self.jobs.values().find(|j| j.ticket == ticket)?.key.clone();
+        let job = self.jobs.remove(&key)?;
+        let (status, text) = if v.passed {
+            let text = passed_text(&job.sha, &v.how);
+            self.passed.insert((key, job.sha.clone()), text.clone());
+            (DONE, text)
+        } else {
+            (FAILED, format!("failed: {}", v.how))
+        };
+        Some((job, vec![field("status", status), field(FIELD, &text)]))
+    }
+
+    /// Take up a board from before this session. What atrium had passed stays;
+    /// a check that was under way runs again, and so does anything that reads
+    /// done without one.
+    pub fn restore(
+        &mut self,
+        board: &[(&String, &Entry)],
+        resolve: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Vec<(String, Fields)> {
+        let mut out = Vec::new();
+        for (key, e) in board {
+            let (status, commit) = (of(Some(e), "status"), of(Some(e), "commit"));
+            if status != CHECKING && !reads_done(status) {
+                continue;
+            }
+            let said = of(Some(e), FIELD);
+            if status == DONE && commit.len() >= 40 && said.starts_with(&passed_text(commit, "")) {
+                self.passed
+                    .insert(((*key).clone(), commit.to_string()), said.to_string());
+                continue;
+            }
+            let fields = match resolve(commit) {
+                Ok(sha) => {
+                    let by = e.updated_by.as_deref().unwrap_or("operator");
+                    self.queue((*key).clone(), sha.clone(), by);
+                    vec![
+                        field("status", CHECKING),
+                        field("commit", &sha),
+                        field(FIELD, UNDER_WAY),
+                    ]
+                }
+                Err(_) => vec![
+                    field("status", FAILED),
+                    field(FIELD, "failed: no commit here to check"),
+                ],
+            };
+            out.push(((*key).clone(), fields));
+        }
+        out
+    }
+}
+
+static SESSION: std::sync::OnceLock<Option<Check>> = std::sync::OnceLock::new();
+
+/// Record the fleet's check for the session. First call wins.
+pub fn set_session(check: Option<Check>) {
+    let _ = SESSION.set(check);
+}
+
+/// The session's check; `None` (the default): the board is as it was.
+pub fn session() -> Option<Check> {
+    SESSION.get().cloned().flatten()
+}
+
+#[cfg(test)]
+mod tests;

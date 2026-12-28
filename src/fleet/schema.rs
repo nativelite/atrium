@@ -103,6 +103,12 @@ pub struct Fleet {
     /// `stuck_after`: pause a claude agent that repeats a step with the same
     /// result this many times ([`crate::stuck`]). Absent, none is.
     pub stuck_after: Option<usize>,
+    /// `done_check`: the command that has to pass on an item's commit before
+    /// the board says `DONE` ([`crate::proof`]). Absent, the board takes an
+    /// agent's word.
+    pub done_check: Option<String>,
+    /// `done_check_min`: how many minutes it may take.
+    pub done_check_min: Option<u64>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
     /// context injection; present → [`crate::context::parse_block`] resolves the
     /// provider and share level tolerantly (unknown values warn to stderr and
@@ -242,6 +248,17 @@ pub struct Agent {
 }
 
 impl Fleet {
+    /// The check behind `DONE`, for a fleet launched from `cwd`.
+    pub fn done_check(&self, cwd: &std::path::Path) -> Option<crate::proof::Check> {
+        Some(crate::proof::Check {
+            command: self.done_check.clone()?,
+            minutes: self.done_check_min.unwrap_or(crate::proof::DEFAULT_MIN),
+            base: crate::worktree::base_dir(self, cwd)
+                .to_string_lossy()
+                .into_owned(),
+        })
+    }
+
     /// The limits this file sets; none when it sets none.
     pub fn budget(&self) -> crate::budget::Book {
         let mut book = crate::budget::Book::default();
@@ -465,6 +482,33 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         ),
         None => None,
     };
+    let done_check = match get("done_check") {
+        Some(v) => Some(
+            v.as_str()
+                .filter(|c| !c.trim().is_empty() && !c.chars().any(char::is_control))
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"done_check\" must be a command on one line")
+                })?,
+        ),
+        None => None,
+    };
+    let done_check_min = match get("done_check_min") {
+        Some(_) if done_check.is_none() => {
+            return Err(format!(
+                "fleet {name:?}: \"done_check_min\" needs a \"done_check\""
+            ))
+        }
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|n| crate::proof::MINUTES.contains(n))
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"done_check_min\" must be whole minutes, 1..600")
+                })?,
+        ),
+        None => None,
+    };
     let subagents_keep =
         match get("subagents_keep") {
             Some(v) => Some(v.as_bool().ok_or_else(|| {
@@ -623,6 +667,8 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         budget_usd,
         budget_stop_after_min,
         stuck_after,
+        done_check,
+        done_check_min,
         identity,
         context,
         topics,

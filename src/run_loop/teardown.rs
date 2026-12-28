@@ -11,6 +11,7 @@ impl RunState<'_> {
             mods: _,
             budget: _,
             stuck: _,
+            proof,
             teams: _,
             attention: _,
             ask: _,
@@ -64,6 +65,9 @@ impl RunState<'_> {
         // The upkeep thread first: it must not be stopping builds while the panes
         // are torn down, nor holding the session job's handle when it is closed.
         safety_net.stop_upkeep();
+        // A check under way, and its checkout. The board still says CHECKING: a
+        // recovered session runs it again.
+        drop(proof);
         // Kill process TREES, not processes. `pty.kill()` is SIGKILL to the direct
         // child alone, so everything an agent spawned — MCP servers, language
         // servers, node helpers — outlived atrium and was reparented onto init. That

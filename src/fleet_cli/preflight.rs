@@ -365,6 +365,15 @@ pub(super) fn banner_lines(launch: &FleetLaunch, facts: &BannerFacts) -> Vec<Str
         ));
         claude_only.push("stuck_after");
     }
+    if let Some(check) = fleet.done_check(&launch.cwd) {
+        out.push(format!("atrium fleet: {}", check.describe()));
+        if !launch.allow_ctl {
+            warnings.push("done_check does nothing without allow_ctl: there is no board".into());
+        } else if !atrium::worktree::is_git_repo(&launch.cwd) {
+            warnings
+                .push("done_check needs a git repository here: no board item can be DONE".into());
+        }
+    }
     let codex: Vec<String> = fleet
         .agents
         .iter()

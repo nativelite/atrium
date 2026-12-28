@@ -74,6 +74,10 @@ Put this in every build brief. Done means all four:
    session reads `git show <sha>`, never the old conversation. `git show` works
    from any worktree of the repo.
 2. **The board:** `atrium ctl board set <item> status=DONE commit=<sha> review=pending open="<one line, or empty>"`.
+   In a fleet with a `done_check` the item then reads `CHECKING`: atrium runs the
+   check on that commit and sets `DONE` or `CHECK-FAILED` itself. Go by the board,
+   not by a teammate's "done" on the bus, and reap the teammate only once it
+   reads `DONE`: a failure is typed into its pane for it to fix.
 3. **Reasoning that must outlive the session** (a rejected approach, a hazard,
    a known limit) goes where it survives. If the repo has `.rationale/`, record it
    as a `rat` node anchored to the code:

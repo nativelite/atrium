@@ -92,6 +92,10 @@ impl<'a> RunState<'a> {
         let (launch, safety_net, renderer) = start_helpers(command, identity);
         let (bell, wake, keys) = wire_doorbell(&host);
 
+        let mut mods = atrium::modstate::ModState::with_budget(
+            atrium::budget::session_book().unwrap_or_default(),
+        );
+        mods.proof = atrium::proof::Proofs::new(atrium::proof::session());
         Ok(RunState {
             host,
             out,
@@ -132,9 +136,8 @@ impl<'a> RunState<'a> {
             keys,
             deliberate_exit: false,
             quit_armed: None,
-            mods: atrium::modstate::ModState::with_budget(
-                atrium::budget::session_book().unwrap_or_default(),
-            ),
+            mods,
+            proof: Default::default(),
             budget: Default::default(),
             stuck: super::stuck::Watch::new(atrium::stuck::session_after()),
             teams: atrium::claude_teams::TeamWatch::new(),
@@ -167,6 +170,7 @@ fn publish_policy(
         build_jobs: atrium::buildpool::session_size(),
         memory_mb: atrium::memguard::fleet_mb(),
         stuck_after: atrium::stuck::session_after(),
+        done_check: atrium::proof::session(),
         trust: Some(trust),
         allow_ctl,
         max_depth,

@@ -181,6 +181,8 @@ The board is part of the ctl surface, so it is gated by `--allow-ctl`. Set **`AT
 
 On top of the plain map, `board claim` / `release` give the team a **lease**: a coordinator (or a worker grabbing a unit of work) claims a key, and a claim succeeds only when the key is free or its previous lease has expired — so two panes cannot both believe they own the same task. The lease has a default TTL (overridable with `--ttl`), so a claimant that dies never holds the key forever.
 
+In a fleet with a [`done_check`](fleets.md#proven-done), `status=DONE` needs a `commit`, and reads `CHECKING` until atrium has run the check on it; atrium then sets `DONE` or `CHECK-FAILED`. The `check` field and the status `CHECKING` are atrium's there, and an item being checked cannot be claimed by another pane.
+
 ## The bus: the team's event stream
 
 If the board answers *"what is currently true?"*, the **bus** answers *"what just happened, and does anyone need to act?"*. A teammate **publishes a structured event to a topic** (`bus pub deploy msg=shipping url=…`); teammates **pull** the topics they **subscribe** to (`bus sub deploy` then `bus feed`). State-only coordination means polling the board; the bus lets a finished worker *notify* without everyone re-checking.

@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Stuck agents (off by default).** `"stuck_after": 5` in a fleet pauses a claude
   agent that repeats a failing step with the same result, and asks its lead for
   new direction. The next `ctl send` to it, or typing in its pane, lets it go on.
+- **Proven done (off by default).** `"done_check": "cargo test"` in a fleet: a
+  board item reads `DONE` only once atrium ran that command on the item's commit,
+  in a fresh checkout, and it passed. Until then it reads `CHECKING`; a failure
+  reads `CHECK-FAILED` and goes to the agent and its lead. Only the fleet file
+  sets the command. `done_check_min` limits how long it may take.
 
 ### Fixed
 - `atrium cost` priced a session as unknown when Claude Code had written a notice
