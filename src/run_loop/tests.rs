@@ -73,3 +73,27 @@ fn a_lost_ctl_channel_is_said_once_and_the_listener_let_go() {
     ctl_channel_lost(&mut listener, &mut held, &mut flash, &err);
     assert!(flash.is_none(), "said once");
 }
+
+#[test]
+fn a_note_fills_an_empty_flash_slot() {
+    let mut flash = None;
+    note_flash(&mut flash, "identity \"work\" unresolved".to_string());
+    assert_eq!(
+        flash.map(|(note, _)| note).as_deref(),
+        Some("identity \"work\" unresolved")
+    );
+}
+
+#[test]
+fn a_lesser_note_does_not_overwrite_a_warning_already_shown() {
+    let mut flash = Some((
+        "ctl channel disabled: address in use".to_string(),
+        Instant::now(),
+    ));
+    note_flash(&mut flash, "identity \"work\" unresolved".to_string());
+    assert_eq!(
+        flash.map(|(note, _)| note).as_deref(),
+        Some("ctl channel disabled: address in use"),
+        "the warning carried in from the bind stays"
+    );
+}

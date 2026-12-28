@@ -1195,7 +1195,8 @@ fn identity_env(
         }
     }
     if !failed.is_empty() {
-        *flash = Some((
+        crate::run_loop::note_flash(
+            flash,
             format!(
                 "identity {:?} unresolved — running without {}",
                 failed.join(","),
@@ -1205,8 +1206,7 @@ fn identity_env(
                     "those"
                 }
             ),
-            Instant::now(),
-        ));
+        );
     }
     merged
 }

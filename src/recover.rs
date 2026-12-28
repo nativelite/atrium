@@ -885,6 +885,8 @@ fn resume_session(
             // A fleet's declared topics keep the bus strict after a resume, as `fleet
             // up` made it.
             canonical_topics: topics,
+            // The ctl bind's note and any the panes' spawn raised: shown in the bar.
+            flash,
         },
     )
 }

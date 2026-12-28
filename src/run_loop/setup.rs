@@ -25,6 +25,7 @@ impl<'a> RunState<'a> {
             ctl_listener,
             attention,
             canonical_topics,
+            flash,
         } = args;
         publish_policy(trust, allow_ctl, max_depth, &canonical_topics);
         let (out, rows, cols, size_watch) = take_screen(&host);
@@ -34,7 +35,7 @@ impl<'a> RunState<'a> {
         // (there is nothing to host); an identity-resolve failure is surfaced in the
         // bar and the pane spawns *without* the credential — never silently, and
         // never unauthenticated-without-saying-so (§7).
-        let mut flash: Option<(String, Instant)> = None;
+        let mut flash = flash;
         // Queue-until-idle deliveries for `ctl send` (flushed each tick).
         let pending_sends: Vec<PendingSend> = Vec::new();
         let (ctl_extra_allow, ctl_listener, ctl_audit) =

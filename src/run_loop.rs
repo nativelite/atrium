@@ -62,6 +62,20 @@ pub(crate) struct RunArgs<'a> {
     /// on declared topics); `None` ⇒ topics are soft-gated (a novel topic needs
     /// `--new`). The default, non-fleet path passes `None`.
     pub(crate) canonical_topics: Option<Vec<String>>,
+    /// A note the caller raised before the loop starts (a ctl bind that failed,
+    /// an identity that did not resolve while the first panes spawned). The
+    /// loop shows it in the bar, or on stderr when headless, like its own.
+    pub(crate) flash: Option<(String, Instant)>,
+}
+
+/// Raise `note` on the flash slot unless a note is already there. The first
+/// note wins: a warning already shown (a ctl channel that did not bind) is not
+/// overwritten by a lesser one raised after it (an identity that did not
+/// resolve).
+pub(crate) fn note_flash(flash: &mut Option<(String, Instant)>, note: String) {
+    if flash.is_none() {
+        *flash = Some((note, Instant::now()));
+    }
 }
 
 /// Run one atrium session on `term` until it ends, and return the process's
