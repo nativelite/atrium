@@ -697,6 +697,9 @@ pub struct ModState {
     pub budget: crate::budget::Budget,
     /// Panes paused as stuck ([`crate::stuck`]): bus wakes wait, a send does not.
     pub waiting_for_direction: HashSet<usize>,
+    /// Panes atrium sent an Esc. Claude Code then holds what a mod submits until
+    /// something is typed, so the next delivery is typed.
+    interrupted: HashSet<usize>,
     panes: HashMap<usize, (Option<ModInfo>, PaneReport)>,
     answer_seq: u64,
     /// Panes whose context crossed `respawn_at` and were flagged; cleared when
@@ -839,6 +842,13 @@ impl ModState {
         }
         if let Some(s) = r.status {
             slot.status = Some((s, now_ms));
+            // A turn under way that nothing is stopping: it was prompted.
+            if s == ModStatus::Working
+                && !self.waiting_for_direction.contains(&pane)
+                && !self.budget.held(pane)
+            {
+                self.interrupted.remove(&pane);
+            }
             // A reason belongs to the status it came with; a status reported
             // without one clears the old reason rather than leaving a stale
             // "api-error" under a fresh "working".
@@ -912,8 +922,19 @@ impl ModState {
         r.status = Some((ModStatus::WaitingPrompt, now_ms));
     }
 
+    /// atrium sent the pane an Esc.
+    pub fn interrupt(&mut self, pane: usize) {
+        self.interrupted.insert(pane);
+    }
+
+    /// Must the pane's next prompt be typed, mod or not?
+    pub fn typed_next(&self, pane: usize) -> bool {
+        self.interrupted.contains(&pane)
+    }
+
     /// The pane was prompted again: what [`ModState::turn_over`] said is over.
     pub fn turn_begun(&mut self, pane: usize) {
+        self.interrupted.remove(&pane);
         if let Some((_, r)) = self.panes.get_mut(&pane) {
             if r.status.is_some_and(|(s, _)| s == ModStatus::WaitingPrompt) {
                 r.status = None;
@@ -942,6 +963,7 @@ impl ModState {
     pub fn forget(&mut self, pane: usize) {
         self.budget.forget(pane);
         self.waiting_for_direction.remove(&pane);
+        self.interrupted.remove(&pane);
         self.panes.remove(&pane);
         self.expect.remove(&pane);
         self.aside.remove(&pane);

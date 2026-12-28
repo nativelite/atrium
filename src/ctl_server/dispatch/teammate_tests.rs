@@ -165,6 +165,11 @@ fn a_stuck_pane_waits_for_direction_and_not_for_news() {
     assert!(inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty());
     let send = r#""cmd":"send","target":"dev","text":"try the other file""#;
     assert!(ok(&fx.apply(&ops, &as_pane(&lead_token, send))));
+    // Claude Code holds what a mod submits after an Esc: left to be typed.
+    fx.mods.interrupt(dev.0);
+    assert!(inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty());
+    fx.mods.waiting_for_direction.remove(&dev.0);
+    fx.mods.turn_begun(dev.0);
     assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 2);
 }
 

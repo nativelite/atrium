@@ -562,7 +562,7 @@ fn flush_one(
         // A pane whose mod takes its own deliveries (`ctl inbox`) is never
         // typed into: the item waits in the queue for the mod to collect it,
         // and the engine's own prompt queue decides when it starts a turn.
-        if mods.has_cap(ps.target.0, "inbox") {
+        if mods.has_cap(ps.target.0, "inbox") && !mods.typed_next(ps.target.0) {
             return Step::Keep;
         }
         let Some(p) = pane_by_agent(windows, ps.target) else {

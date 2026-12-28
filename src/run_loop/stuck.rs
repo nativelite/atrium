@@ -56,11 +56,6 @@ impl RunState<'_> {
             return;
         };
         let now = atrium::session_store::now_ms();
-        if now.saturating_sub(self.stuck.tick_at) < TICK_MS {
-            return;
-        }
-        self.stuck.tick_at = now;
-        self.stuck_interrupt(now);
         if let Some(rx) = &self.stuck.reading {
             let (found, readers) = match rx.try_recv() {
                 Ok(done) => done,
@@ -73,7 +68,12 @@ impl RunState<'_> {
                 self.stuck_seen(id, &seen, now);
             }
         }
-        let work: Vec<(AgentId, String, PathBuf)> = self
+        if now.saturating_sub(self.stuck.tick_at) < TICK_MS {
+            return;
+        }
+        self.stuck.tick_at = now;
+        self.stuck_interrupt(now);
+        let work: Vec<(AgentId, String, PathBuf, u64)> = self
             .windows
             .iter()
             .flat_map(|w| &w.panes)
@@ -81,19 +81,19 @@ impl RunState<'_> {
             .filter_map(|p| {
                 let session = p.session_id.clone()?;
                 let path = self.world.transcript_for(&session)?.to_path_buf();
-                Some((p.agent_id, session, path))
+                Some((p.agent_id, session, path, p.launch_ms))
             })
             .collect();
         let mut readers = std::mem::take(&mut self.stuck.readers);
-        readers.retain(|id, _| work.iter().any(|(p, _, _)| p.0 == *id));
+        readers.retain(|id, _| work.iter().any(|(p, ..)| p.0 == *id));
         let (tx, rx) = std::sync::mpsc::channel();
         let started = std::thread::Builder::new()
             .name("atrium-stuck".to_string())
             .spawn(move || {
                 let mut found = Vec::new();
-                for (id, session, path) in work {
+                for (id, session, path, since) in work {
                     let reader = readers.entry(id.0).or_default();
-                    if let Ok(seen) = reader.read(&session, &path, after) {
+                    if let Ok(seen) = reader.read(&session, &path, after, since) {
                         found.push((id, seen));
                     }
                 }
@@ -140,6 +140,7 @@ impl RunState<'_> {
             if pause.over {
                 // However long the direction takes, it can be delivered.
                 self.mods.turn_over(id.0, now);
+                self.lay_mod_reports();
                 continue;
             }
             let busy = matches!(
@@ -156,6 +157,7 @@ impl RunState<'_> {
             pause.interrupts += 1;
             pause.at = now;
             let _ = pane.pty.write(b"\x1b");
+            self.mods.interrupt(id.0);
         }
     }
 

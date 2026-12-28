@@ -821,7 +821,13 @@ pub(crate) fn inbox_items(
     if mods.waiting_for_direction.contains(&me.0) && !has_send(pending, me) {
         return Vec::new();
     }
-    let mut items: Vec<ctl::InboxItem> = take_for(pending, me)
+    // Just interrupted: its next prompt is typed.
+    let taken = if mods.typed_next(me.0) {
+        Vec::new()
+    } else {
+        take_for(pending, me)
+    };
+    let mut items: Vec<ctl::InboxItem> = taken
         .into_iter()
         .map(|(origin, text)| {
             let kind = match origin {

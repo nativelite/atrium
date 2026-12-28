@@ -252,10 +252,11 @@ continues it, and recovery restores the limit.
 
 What the figure is, and is not:
 
-- It is Claude Code's own cost figure, as each pane's mod reports it. A pane
-  without a working mod is priced from its transcript about once a minute, as
-  `atrium cost` does. If its model has no price there, you are told, and the bar
-  shows a `+`: `$12.40+/$40`.
+- It is Claude Code's own cost figure, which each pane's mod reports when a turn
+  ends. During a turn, and in a pane without a working mod, the transcript is
+  priced about three times a minute, as `atrium cost` does. If a model has no
+  price there, its turns count as they end; without a mod they are not counted,
+  you are told, and the bar shows a `+`: `$12.40+/$40`.
 - On a subscription it is what the same use would cost through the API, not a
   charge.
 - codex agents are not counted. The launch banner says so.

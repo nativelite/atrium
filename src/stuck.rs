@@ -65,6 +65,7 @@ struct Call {
 pub struct Reader {
     session: Option<String>,
     offset: u64,
+    since: u64,
     partial: Vec<u8>,
     open: HashMap<String, Call>,
     /// The last results: a fingerprint, and whether it failed.
@@ -165,7 +166,19 @@ fn call_of(block: &Value) -> Option<(String, Call)> {
         (None, Some(a)) => clip(&format!("{name} {a}"), 80),
         (None, None) => clip(&name, 80),
     };
-    let key = hash(&[&name, &input.to_string()]);
+    // Claude words a command's description anew each time it runs it, and may
+    // give it longer: neither makes it another step.
+    let what = match input {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| k != "description" && k != "timeout")
+                .cloned()
+                .collect(),
+        ),
+        other => other.clone(),
+    };
+    let key = hash(&[&name, &what.to_string()]);
     Some((
         id,
         Call {
@@ -208,16 +221,23 @@ pub fn cut_short(text: &str) -> bool {
 }
 
 impl Reader {
-    /// Read what `session`'s transcript gained since the last read. What it
-    /// held when first seen is history: a resumed conversation is not judged by
-    /// what it did before.
-    pub fn read(&mut self, session: &str, path: &Path, after: usize) -> std::io::Result<Seen> {
+    /// Read what `session`'s transcript gained since the last read. What is
+    /// older than `since` (ms, the pane's launch) is history: a resumed
+    /// conversation is not judged by what it did before.
+    pub fn read(
+        &mut self,
+        session: &str,
+        path: &Path,
+        after: usize,
+        since: u64,
+    ) -> std::io::Result<Seen> {
         let mut file = std::fs::File::open(path)?;
         let len = file.metadata()?.len();
         if self.session.as_deref() != Some(session) {
             *self = Reader {
                 session: Some(session.to_string()),
-                offset: len,
+                offset: len.saturating_sub(READ_CAP),
+                since,
                 ..Reader::default()
             };
         }
@@ -245,6 +265,13 @@ impl Reader {
         let Ok(v) = json::parse(line) else { return };
         let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
         if flag("isSidechain") || flag("isMeta") {
+            return;
+        }
+        let at = v.get("timestamp").and_then(Value::as_str);
+        if at
+            .and_then(agsess::claude::parse_ts)
+            .is_some_and(|at| at < self.since)
+        {
             return;
         }
         let content = v.get("message").and_then(|m| m.get("content"));
@@ -351,7 +378,7 @@ mod tests {
     /// One call and its result, as Claude Code writes them.
     fn step(id: usize, command: &str, result: &str, failed: bool) -> String {
         format!(
-            "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"t{id}\",\"name\":\"Bash\",\"input\":{{\"command\":{}}}}}]}}}}\n\
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"t{id}\",\"name\":\"Bash\",\"input\":{{\"command\":{},\"description\":\"Attempt {id}\"}}}}]}}}}\n\
              {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t{id}\",\"is_error\":{failed},\"content\":{}}}]}}}}\n",
             q(command),
             q(result)
@@ -484,24 +511,50 @@ mod tests {
     }
 
     #[test]
-    fn a_transcript_is_followed_from_where_it_was_first_seen() {
+    fn a_transcript_is_followed_from_the_launch_on() {
         let path = std::env::temp_dir().join(format!("atrium-stuck-{}", std::process::id()));
         let fail = |i| step(i, "make", "no", true);
-        let mut all: String = (0..9).map(fail).collect();
+        let at = |when: &str, s: String| {
+            s.replace(
+                "{\"type\":\"a",
+                &format!("{{\"timestamp\":\"{when}\",\"type\":\"a"),
+            )
+            .replace(
+                "{\"type\":\"u",
+                &format!("{{\"timestamp\":\"{when}\",\"type\":\"u"),
+            )
+        };
+        let launch = agsess::claude::parse_ts("2026-01-01T10:00:00.000Z").unwrap();
+        // What a resumed conversation did before is history; what was done
+        // since the launch counts, however late the file is found.
+        let old: String = (0..9).map(fail).collect();
+        let mut all = at("2026-01-01T09:59:59.000Z", old);
+        let new: String = (0..3).map(fail).collect();
+        let late = all.clone() + &at("2026-01-01T10:00:01.000Z", new);
+        std::fs::write(&path, late).unwrap();
+        let seen = Reader::default().read("s", &path, 3, launch).unwrap();
+        assert_eq!(seen.repeat.unwrap().times, 3);
         std::fs::write(&path, &all).unwrap();
         let mut r = Reader::default();
-        assert_eq!(r.read("s", &path, 3).unwrap(), Seen::default(), "history");
+        assert_eq!(
+            r.read("s", &path, 3, launch).unwrap(),
+            Seen::default(),
+            "history"
+        );
         let more: String = (10..13).map(fail).collect();
         // A line may be half written.
         let (a, b) = more.split_at(more.len() - 20);
         all.push_str(a);
         std::fs::write(&path, &all).unwrap();
-        assert_eq!(r.read("s", &path, 3).unwrap().repeat, None);
+        assert_eq!(r.read("s", &path, 3, launch).unwrap().repeat, None);
         all.push_str(b);
         std::fs::write(&path, &all).unwrap();
-        assert_eq!(r.read("s", &path, 3).unwrap().repeat.unwrap().times, 3);
-        assert_eq!(r.read("s", &path, 3).unwrap(), Seen::default());
+        assert_eq!(
+            r.read("s", &path, 3, launch).unwrap().repeat.unwrap().times,
+            3
+        );
+        assert_eq!(r.read("s", &path, 3, launch).unwrap(), Seen::default());
         let _ = std::fs::remove_file(&path);
-        assert!(r.read("s", &path, 3).is_err());
+        assert!(r.read("s", &path, 3, launch).is_err());
     }
 }

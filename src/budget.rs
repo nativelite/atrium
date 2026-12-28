@@ -305,6 +305,11 @@ impl Budget {
         let already = usd.min(seen.ahead);
         seen.ahead -= already;
         seen.reported = total;
+        // It covers all the transcript holds by now, read or not: the next
+        // reading is where counting from the transcript goes on.
+        if total != last {
+            seen.read = None;
+        }
         self.panes.insert(pane, total);
         self.unpriced.remove(&pane);
         self.book.charge(chain, usd - already);
@@ -338,7 +343,7 @@ impl Budget {
         // The mod counted this session until now: its transcript starts here.
         let last = match seen.read {
             Some(last) => last,
-            None if seen.reported > 0.0 => total,
+            None if seen.reported > 0.0 || self.panes.contains_key(&pane) => total,
             None => 0.0,
         };
         let usd = (total - last).max(0.0);
@@ -590,6 +595,22 @@ mod tests {
         // And came back.
         b.reported(2, Some("t"), &c, 12.0);
         assert_eq!(b.book.total, 16.5);
+        // A turn of many hours counts as it goes, and what the mod says at its
+        // end is what stays, however the two differ.
+        let mut long = of(100.0);
+        long.reported(1, Some("s"), &c, 0.0);
+        long.read(1, "s", &c, Some(1.0));
+        long.reported(1, Some("s"), &c, 0.0);
+        long.read(1, "s", &c, Some(6.0));
+        assert_eq!(long.book.total, 5.0);
+        long.reported(1, Some("s"), &c, 6.5);
+        assert_eq!(long.book.total, 6.5);
+        long.read(1, "s", &c, Some(6.2));
+        assert_eq!(long.book.total, 6.5);
+        long.read(1, "s", &c, Some(8.2));
+        assert_eq!(long.book.total, 8.5);
+        long.reported(1, Some("s"), &c, 9.0);
+        assert_eq!(long.book.total, 9.0);
         // One that cannot be priced is said once, and marked on the bar.
         assert!(!b.read(3, "x", &c, None));
         assert_eq!(b.bar().unwrap().0, "$16.50/$100", "its mod may yet report");

@@ -1,5 +1,6 @@
-//! The spending limits, once a second ([`atrium::budget`]): price the panes no
-//! mod counts, say when a limit is neared or reached, and pause agents past one
+//! The spending limits, once a second ([`atrium::budget`]): price the claude
+//! panes' transcripts (a mod reports only when a turn ends, and a turn can be
+//! hours long), say when a limit is neared or reached, and pause agents past one
 //! when the fleet asked for that. A session with no budget does none of it.
 
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use atrium::budget::{dollars, Level, Notice};
 
 const TICK_MS: u64 = 1_000;
 /// How often transcripts are priced. They are read whole, on a thread.
-const PRICE_MS: u64 = 60_000;
+const PRICE_MS: u64 = 20_000;
 /// How long between two interrupts of one pane: a second Esc close behind the
 /// first is a command of its own to Claude Code.
 const INTERRUPT_MS: u64 = 10_000;
@@ -102,6 +103,10 @@ impl RunState<'_> {
             self.budget.pricing = None;
             self.budget.priced = cache;
             for (id, session, usd) in prices {
+                // No price for its model, but its mod counts it turn by turn.
+                if usd.is_none() && self.mods.counts_cost(id.0) {
+                    continue;
+                }
                 let chain = ctl_server::chain(&self.windows, id);
                 if self.mods.budget.read(id.0, &session, &chain, usd) {
                     self.budget_unpriced(id);
@@ -115,7 +120,7 @@ impl RunState<'_> {
             .windows
             .iter()
             .flat_map(|w| &w.panes)
-            .filter(|p| ctl_server::is_claude_pane(p) && !self.mods.counts_cost(p.agent_id.0))
+            .filter(|p| !p.exited && ctl_server::is_claude_pane(p))
             .filter_map(|p| {
                 let session = p.session_id.clone()?;
                 let path = self.world.transcript_for(&session)?.to_path_buf();
@@ -269,6 +274,7 @@ impl RunState<'_> {
             let session = pane_by_agent(&self.windows, id).and_then(|p| p.session_id.as_deref());
             if self.world.cut_short(session) {
                 self.mods.turn_over(id.0, now);
+                self.lay_mod_reports();
                 continue;
             }
             let Some(p) = pane_by_agent_mut(&mut self.windows, id) else {
@@ -276,6 +282,7 @@ impl RunState<'_> {
             };
             let me = pane_label(id, p.role.as_deref());
             let wrote = p.pty.write(b"\x1b").is_ok();
+            self.mods.interrupt(id.0);
             self.ctl_audit
                 .record(None, "budget-pause", &format!("pane={id}"), wrote, "");
             self.flash = Some((
