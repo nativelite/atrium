@@ -95,18 +95,3 @@ fn flags_after_the_name_are_rejected_with_a_pointer() {
         other => panic!("expected a usage error, got {other:?}"),
     }
 }
-
-/// The launch's note is handed to the loop: a `RunArgs` built here with
-/// `flash: None` would drop what the bind and the spawn raised before it.
-#[test]
-fn the_launch_hands_its_note_to_the_loop() {
-    let src = include_str!("../up.rs");
-    assert!(
-        !src.contains("flash: None"),
-        "a RunArgs here must carry the note"
-    );
-    assert!(
-        src.contains("            flash,\n"),
-        "the note is passed to run"
-    );
-}

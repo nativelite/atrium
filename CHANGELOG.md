@@ -38,8 +38,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was, and whether it passed. `atrium records` shows them by kind and model;
   `--json` hands them to other tools. They stay on this machine and hold no
   prompts, code or file names.
+- **`--ctl-socket` after `fleet up <name>` and `recover`** (#29), anywhere among
+  their own flags, in both spellings. They refused it and took the choice only
+  from `ATRIUM_CTL_SOCKET`.
 
 ### Fixed
+- **A fleet's startup warnings reach the bar** (#28). An identity that did not
+  resolve was dropped before the first frame, in `fleet up` and in `recover`, so
+  an agent ran without its credentials and nothing said so. Warnings raised
+  together are now shown together, each once.
+- **An agent in a fleet file cannot be named `operator`, `operator:<name>` or
+  `atrium`** (#29), as `ctl spawn --role` already refused.
+- **`nohup atrium fleet up <name> --headless` outlives a hangup** (#29). A session
+  with a terminal still ends when that closes, `nohup` or not.
 - `atrium cost` priced a session as unknown when Claude Code had written a notice
   of its own into the transcript (no model, no tokens).
 

@@ -386,8 +386,9 @@ finished, subagents included, so nothing is counted twice and a respawn or
 
 - An agent with two items open at once has the cost of both on whichever it
   finishes first; `also_open` in the JSON says so.
-- What an agent spends after it said it was done goes to its next item. What a
-  lead spends on leading is on no item.
+- What an agent spends after it said it was done goes to its next item. What
+  leads and reviewers spend is on no item, and can be more than the building:
+  the bar shows the whole.
 - Minutes run from when the agent took the item up to when it said it was done,
   waiting for you included.
 - Only claude agents' cost is known. A model atrium has no price for reads
