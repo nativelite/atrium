@@ -68,7 +68,8 @@ if the repo has `.rationale/`, or in the commit message otherwise. Finish with
 `atrium ctl board set <part> status=DONE commit=<sha>`. If the item then reads
 `CHECKING`, atrium is running the fleet's `done_check` on that commit and sets
 `DONE` or `CHECK-FAILED` itself; wait for that before you reap. If its `check` says
-`merged into <branch>`, atrium has integrated it already: do not merge it again.
+`merged into <branch>`, atrium has integrated it already: do not merge it again. `IN-REVIEW` means it passed
+and is merged once somebody other than its author sets `review=pass commit=<sha>`.
 
 ## Collect results, then reap
 

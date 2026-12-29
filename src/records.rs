@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use json::{Number, Value};
 
 use crate::board::Entry;
-use crate::proof::{reads_done, CHECKING};
+use crate::proof::{reads_done, review_says, CHECKING, IN_REVIEW, REVIEW_FAILED};
 
 /// The file in a project's state folder.
 pub const FILE: &str = "records.jsonl";
@@ -231,7 +231,8 @@ impl Recorder {
         let moved = commit != of(was, "commit");
         let checked = status == CHECKING;
         let claims = if checked {
-            before != CHECKING || moved
+            // Reviewed and on its way to the branch is no new attempt.
+            moved || ![CHECKING, IN_REVIEW, REVIEW_FAILED].contains(&before)
         } else {
             reads_done(status) && !proven && (!reads_done(before) || moved)
         };
@@ -242,10 +243,10 @@ impl Recorder {
         }
         let review = of(Some(is), "review").to_ascii_lowercase();
         if review != of(was, "review").to_ascii_lowercase() {
-            let verdict = match review.as_str() {
-                "pass" | "passed" | "ok" | "approved" => "accept",
-                "fail" | "failed" | "rejected" | "changes" => "ReviewFailed",
-                _ => return,
+            let verdict = match review_says(&review) {
+                Some(true) => "accept",
+                Some(false) => "ReviewFailed",
+                None => return,
             };
             self.reviewed(item, is, by, now_ms);
             // A reviewer's word does not undo a check that failed.

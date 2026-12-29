@@ -67,6 +67,37 @@ fn a_claim_is_kept_once_with_who_did_it_how_long_and_what_it_was() {
     assert!(claims(&mut r).is_empty());
 }
 
+/// Reviewed work goes back to CHECKING to be merged: still the one attempt.
+#[test]
+fn a_review_that_lets_work_land_is_not_another_attempt() {
+    let mut r = recorder();
+    let at = |status: &str, review: &str| {
+        entry(
+            &[("status", status), ("commit", "aa"), ("review", review)],
+            None,
+        )
+    };
+    let steps = [
+        (at("CHECKING", "pending"), "dev"),
+        (at("REVIEW-FAILED", "fail"), "lead"),
+        (at("IN-REVIEW", "pending"), "dev"),
+        (at("CHECKING", "pass"), "lead"),
+    ];
+    let mut was = entry(&[("status", "WIP")], None);
+    for (n, (is, by)) in steps.iter().enumerate() {
+        r.wrote("m", (Some(&was), is), by, true, 1000 * (n as u64 + 1));
+        was = is.clone();
+    }
+    let p = r.take();
+    assert_eq!(p.claims.len(), 1);
+    let said: Vec<_> = p
+        .said
+        .iter()
+        .map(|s| (s.verdict.as_str(), s.attempt))
+        .collect();
+    assert_eq!(said, [("ReviewFailed", 1), ("accept", 1)]);
+}
+
 #[test]
 fn under_a_check_an_attempt_is_a_commit_atrium_is_checking() {
     let mut r = recorder();
@@ -84,6 +115,7 @@ fn under_a_check_an_attempt_is_a_commit_atrium_is_checking() {
         passed: false,
         how: "exit 1 after 4s".to_string(),
         last: String::new(),
+        ready: None,
     };
     r.verdict("m", failed.kind(), &failed.how, "atrium", 30_000);
     // A reviewer cannot make it one that passed.
@@ -152,6 +184,7 @@ fn what_kept_a_check_from_running_is_not_the_works_fault() {
             passed,
             how: how.to_string(),
             last: String::new(),
+            ready: None,
         };
         v.kind()
     };

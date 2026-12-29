@@ -82,7 +82,9 @@ Put this in every build brief. Done means all four:
    sets `merge_into`, `DONE` also means atrium merged it into that branch: do not
    merge items yourself, never check that branch out (nothing lands while somebody
    is on it), and have each builder run `git merge <branch>` in its worktree before
-   it starts another item.
+   it starts another item. With `wait_for_review` the item reads `IN-REVIEW` first,
+   and you are told: that is when to spawn its reviewer, and the builder can be
+   reaped.
 3. **Reasoning that must outlive the session** (a rejected approach, a hazard,
    a known limit) goes where it survives. If the repo has `.rationale/`, record it
    as a `rat` node anchored to the code:
@@ -101,8 +103,11 @@ brief, the commit sha, and this job: check the change against the brief, not
 against the builder's account of it. Read `git show <sha>` and run the tests the
 change touches. Where `.rationale/` exists, also read `rat context <changed files>`
 and run `rat check`. Do not edit anything. Finish with
-`board set <item> review=pass`, or `review=fail findings="<short>"` plus the full
-findings in a file named on the board.
+`board set <item> review=pass commit=<sha>`, or
+`review=fail commit=<sha> findings="<short>"` plus the full findings in a file named
+on the board. In a fleet with `wait_for_review` that pass is what merges the item:
+the commit is required, whoever set the item `DONE` cannot give it, and what to read
+is `git diff <branch>...<sha>`, all that would land.
 
 On a fail, spawn a **fresh fixer** with the original brief and the findings, then
 a fresh review. The builder's session is gone; keep it gone.

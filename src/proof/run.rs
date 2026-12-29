@@ -149,6 +149,7 @@ fn broken(how: String) -> Verdict {
         passed: false,
         how,
         last: String::new(),
+        ready: None,
     }
 }
 
@@ -257,7 +258,7 @@ pub(super) fn merge(
     job: &Job,
     until: Instant,
     with: &Shared,
-) -> Result<String, Verdict> {
+) -> Result<String, Box<Verdict>> {
     // In that checkout or nowhere: were it gone, git would go up to the
     // repository it may be inside of, and merge there.
     let here = || {
@@ -289,10 +290,12 @@ pub(super) fn merge(
     ]);
     m.arg(format!("Merge {item} ({short})")).arg(&job.sha);
     match exec(&mut m, until, with) {
-        Ended::Exit(Some(0), _) => said(here().args(["rev-parse", "HEAD"])).map_err(broken),
+        Ended::Exit(Some(0), _) => {
+            said(here().args(["rev-parse", "HEAD"])).map_err(|e| Box::new(broken(e)))
+        }
         Ended::Exit(_, last) => {
             let files = said(here().args(["diff", "--name-only", "--diff-filter=U"]));
-            Err(match files {
+            Err(Box::new(match files {
                 Ok(files) if !files.is_empty() => Verdict {
                     last: last_lines(files.as_bytes()),
                     ..broken(format!("conflicts with {into}"))
@@ -301,14 +304,14 @@ pub(super) fn merge(
                     last,
                     ..broken(format!("could not be merged into {into}"))
                 },
-            })
+            }))
         }
-        Ended::TimedOut(last) => Err(Verdict {
+        Ended::TimedOut(last) => Err(Box::new(Verdict {
             last,
             ..broken(format!("could not be merged into {into} in time"))
-        }),
-        Ended::Stopped => Err(broken("stopped".to_string())),
-        Ended::Not(e) => Err(broken(format!("could not run git: {e}"))),
+        })),
+        Ended::Stopped => Err(Box::new(broken("stopped".to_string()))),
+        Ended::Not(e) => Err(Box::new(broken(format!("could not run git: {e}")))),
     }
 }
 
@@ -321,6 +324,20 @@ fn land(repo: &Path, branch: &str, tip: &str, merged: &str) -> Result<bool, Stri
         Ok(_) => Ok(true),
         Err(_) if tip_of(repo, branch)? != tip => Ok(false),
         Err(why) => Err(format!("could not move {branch}: {why}")),
+    }
+}
+
+/// Land what passed; `None` when the branch was moved meanwhile.
+fn put(repo: &Path, branch: &str, r: &super::Ready, last: String) -> Option<Verdict> {
+    match land(repo, branch, &r.tip, &r.merged) {
+        Ok(true) => Some(Verdict {
+            passed: true,
+            how: format!("{}{}{}", r.how, super::landed_text(branch), &r.merged[..12]),
+            last,
+            ready: None,
+        }),
+        Ok(false) => None,
+        Err(why) => Some(broken(why)),
     }
 }
 
@@ -341,6 +358,18 @@ fn checked(
         },
         None => None,
     };
+    if let (Some((b, tip)), Some(r)) = (&into, &job.ready) {
+        let there = || {
+            said(
+                git(cwd)
+                    .args(["cat-file", "-e"])
+                    .arg(format!("{}^{{commit}}", r.merged)),
+            )
+        };
+        if r.tip == *tip && there().is_ok() {
+            return put(cwd, b, r, String::new());
+        }
+    }
     if let Err(e) = std::fs::create_dir_all(dir.parent().unwrap_or(dir)) {
         return Some(broken(format!("could not make a checkout: {e}")));
     }
@@ -362,7 +391,7 @@ fn checked(
     let landing = match into {
         Some((b, tip)) => match merge(dir, b, job, started + limit, shared) {
             Ok(merged) => Some((b, tip, merged)),
-            Err(v) => return Some(v),
+            Err(v) => return Some(*v),
         },
         None => None,
     };
@@ -402,23 +431,33 @@ fn checked(
     }
     let ended = exec(&mut cmd, started + limit, shared);
     let took = started.elapsed().as_secs();
-    let mut how = format!("in {took}s");
+    let how = format!("in {took}s");
     if let (Ended::Exit(Some(0), _), Some((b, tip, merged))) = (&ended, landing) {
         // Taken back, or given another commit, while it ran.
         if shared.stop.load(Ordering::SeqCst) {
             return Some(broken("stopped".to_string()));
         }
-        match land(cwd, b, &tip, &merged) {
-            Ok(true) => how.push_str(&format!("{}{}", super::landed_text(b), &merged[..12])),
-            Ok(false) => return None,
-            Err(why) => return Some(broken(why)),
+        let last = match ended {
+            Ended::Exit(_, last) => last,
+            _ => String::new(),
+        };
+        let ready = super::Ready { tip, merged, how };
+        if check.wait_for_review && !job.approved {
+            return Some(Verdict {
+                passed: true,
+                how: ready.how.clone(),
+                last,
+                ready: Some(ready),
+            });
         }
+        return put(cwd, b, &ready, last);
     }
     Some(match ended {
         Ended::Exit(Some(0), last) => Verdict {
             passed: true,
             how,
             last,
+            ready: None,
         },
         Ended::Exit(code, last) => Verdict {
             passed: false,
@@ -427,11 +466,13 @@ fn checked(
                 None => format!("killed by a signal after {took}s"),
             },
             last,
+            ready: None,
         },
         Ended::TimedOut(last) => Verdict {
             passed: false,
             how: format!("took longer than {} min", check.minutes),
             last,
+            ready: None,
         },
         Ended::Stopped => broken("stopped".to_string()),
         Ended::Not(e) => broken(format!("could not run it: {e}")),

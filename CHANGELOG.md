@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cost in tokens. The check runs on the item together with all that landed before
   it, and the branch moves only if that passes; a conflict or a failure goes back
   to the agent. Your own folder and branch are never touched.
+- **Waiting for a review (off by default).** `"wait_for_review": true` beside
+  `merge_into`: what passed reads `IN-REVIEW` and lands only once somebody other
+  than its author sets `review=pass commit=<sha>`. A review counts for that commit
+  alone; `review=fail findings=…` goes back to the author. The check runs first, so
+  no review is spent on work that does not pass.
 - **Task records (off by default).** `"record": true` in a fleet writes a line each
   time an agent finishes a board item: its model, cost, time, what kind of work it
   was, and whether it passed. `atrium records` shows them by kind and model;

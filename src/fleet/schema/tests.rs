@@ -790,6 +790,16 @@ fn done_check_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
     assert_eq!(c.merge_into, None);
     let c = check(r#""done_check": "t", "merge_into": "team/next","#).unwrap();
     assert_eq!(c.merge_into.as_deref(), Some("team/next"));
+    assert!(!c.wait_for_review);
+    let c = check(r#""done_check": "t", "merge_into": "n", "wait_for_review": true,"#).unwrap();
+    assert!(c.wait_for_review);
+    for bad in [
+        r#""done_check": "t", "wait_for_review": true"#,
+        r#""done_check": "t", "merge_into": "n", "wait_for_review": "yes""#,
+    ] {
+        let err = with(&format!("{bad},")).unwrap_err();
+        assert!(err.contains("wait_for_review"), "{bad}: {err}");
+    }
     for bad in [
         r#""merge_into": "next""#,
         r#""done_check": "t", "merge_into": true"#,

@@ -809,6 +809,7 @@ mod tests {
                 minutes: 20,
                 base: "/w".to_string(),
                 merge_into: Some("next".to_string()),
+                wait_for_review: true,
             }),
             trust: Some(crate::ctl::TrustMode::Auto),
             allow_ctl: true,

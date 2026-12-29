@@ -118,6 +118,7 @@ The file is read **read-only**. atrium never writes it.
 | `record` | optional | `true` keeps a record of each finished board item, for `atrium records`. **Off unless set.** Needs `allow_ctl`. See [Task records](#task-records). |
 | `done_check_min` | optional | How many minutes that command may take, 1 to 600 (default 30). |
 | `merge_into` | optional | A branch atrium merges each item into once it passed `done_check` together with what is there, such as `"next"`. **Off unless set.** See [Merging what passed](#merging-what-passed). |
+| `wait_for_review` | optional | `true`: with `merge_into`, an item that passed is merged only once somebody other than its author reviewed it. **Off unless set.** See [Waiting for a review](#waiting-for-a-review). |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
 | `trust` | optional | The trust posture the whole fleet runs at. |
@@ -384,8 +385,9 @@ any remote are never touched.
 
 **Good to know:**
 
-- What lands was checked, not reviewed. A review that fails afterwards is answered
-  with a new commit on the same item, which lands on top.
+- What lands was checked, not reviewed, unless you set
+  [`wait_for_review`](#waiting-for-a-review). A review that fails afterwards is
+  answered with a new commit on the same item, which lands on top.
 - A commit brings all it is built on. Work an agent committed on the same branch and
   has not finished comes along.
 - Agents start from what you had checked out and do not see `next` by themselves.
@@ -394,6 +396,45 @@ any remote are never touched.
 - `ATRIUM_COMMIT` is the item's commit; `HEAD` in the check is the merge.
 - Agents run as your user, so one could move the branch itself. What atrium merges
   after that is checked with it.
+
+### Waiting for a review
+
+Off unless you set it:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "merge_into": "next", "wait_for_review": true }
+```
+
+An item that passed its check then reads `IN-REVIEW` in place of `DONE`, and `next`
+stays as it is. The lead is told, with what to read and what to type. The reviewer
+ends with one of:
+
+```bash
+git diff next...<commit>     # all that would land
+atrium ctl board set m1 review=pass commit=<commit>
+atrium ctl board set m1 review=fail commit=<commit> findings="leaks a handle"
+```
+
+- **Pass:** atrium merges it, and the item reads `DONE`. The check is not run again
+  unless something else landed in between.
+- **Fail:** the item reads `REVIEW-FAILED`, and its author gets the findings. The fix
+  is a new commit, which is checked and reviewed anew.
+
+The check goes first because it costs nothing, so nobody is paid to review work that
+does not pass. A review may also come while the check still runs.
+
+**A review counts for one commit**, which is why it names it: work that changed
+since is not approved by it. If an approved item then conflicts with what landed
+before it, the commit that settles that needs a review too.
+
+**Nobody approves their own work.** atrium notes on the item who set it `DONE`
+(`author`) and refuses a pass from them. You are not held to that: from a terminal
+outside the session you can approve anything, also as you hand it in. Agents run as
+your user, so this stops a mistake or a shortcut, not one set on getting around it.
+
+**Somebody has to review.** Nothing lands until they do, so for a run you leave alone
+have a reviewer in the fleet, or a lead with `can_spawn`. With no lead to tell, the
+review is put to you as a decision.
 
 ## Task records
 

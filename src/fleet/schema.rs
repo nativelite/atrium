@@ -112,6 +112,8 @@ pub struct Fleet {
     /// `merge_into`: the branch what passed the check is merged into. Absent,
     /// atrium merges nothing.
     pub merge_into: Option<String>,
+    /// `wait_for_review`: merge only what somebody else than its author reviewed.
+    pub wait_for_review: Option<bool>,
     /// `record`: keep a record of each finished board item ([`crate::records`]).
     pub record: Option<bool>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
@@ -262,6 +264,7 @@ impl Fleet {
                 .to_string_lossy()
                 .into_owned(),
             merge_into: self.merge_into.clone(),
+            wait_for_review: self.wait_for_review == Some(true),
         })
     }
 
@@ -538,6 +541,18 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         ),
         None => None,
     };
+    let wait_for_review =
+        match get("wait_for_review") {
+            Some(v) => Some(v.as_bool().ok_or_else(|| {
+                format!("fleet {name:?}: \"wait_for_review\" must be true or false")
+            })?),
+            None => None,
+        };
+    if wait_for_review == Some(true) && merge_into.is_none() {
+        return Err(format!(
+            "fleet {name:?}: \"wait_for_review\" needs a \"merge_into\": it is the merge that waits"
+        ));
+    }
     let subagents_keep =
         match get("subagents_keep") {
             Some(v) => Some(v.as_bool().ok_or_else(|| {
@@ -699,6 +714,7 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         done_check,
         done_check_min,
         merge_into,
+        wait_for_review,
         record,
         identity,
         context,

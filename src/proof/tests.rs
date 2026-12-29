@@ -24,6 +24,7 @@ impl T {
             minutes: 1,
             base: "/w".to_string(),
             merge_into: None,
+            wait_for_review: false,
         };
         T {
             p: Proofs::new(Some(check)),
@@ -54,6 +55,7 @@ impl T {
             passed,
             how: "in 2s".to_string(),
             last: String::new(),
+            ready: None,
         };
         let (_, fields) = self.p.settle(ticket, &v).unwrap();
         self.b.set("m1", &fields, Some("atrium"), 2);
@@ -148,6 +150,7 @@ fn another_commit_status_or_claim_voids_a_result() {
         passed: true,
         how: String::new(),
         last: String::new(),
+        ready: None,
     };
     assert_eq!(t.p.settle(old, &v), None, "a late pass counts for nothing");
     t.end(true);
@@ -224,11 +227,264 @@ fn a_recovered_item_that_did_not_land_on_the_branch_is_checked_again() {
     }
 }
 
+/// A session that merges only what was reviewed.
+struct R(T);
+
+impl R {
+    fn new() -> R {
+        let mut t = T::new();
+        t.p = Proofs::new(Some(Check {
+            merge_into: Some("next".to_string()),
+            wait_for_review: true,
+            ..t.p.check().cloned().unwrap()
+        }));
+        R(t)
+    }
+
+    fn by(&mut self, by: &str, line: &str) -> Result<(), String> {
+        let fields: Fields = line
+            .split(' ')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| field(k, v))
+            .collect();
+        let cur = self.0.b.get("m1");
+        let out = self.0.p.set("m1", &fields, cur, by, &resolve)?;
+        self.0.b.set("m1", &out, Some(by), 1);
+        Ok(())
+    }
+
+    /// The check that is next passes: as the runs do, merged only when approved.
+    fn pass(&mut self) -> Option<Job> {
+        let job = self.0.p.next().expect("a check").clone();
+        let ready = Ready {
+            tip: "t".to_string(),
+            merged: "m".to_string(),
+            how: "in 2s".to_string(),
+        };
+        let v = match job.approved {
+            true => Verdict {
+                passed: true,
+                how: "in 2s; merged into next as m".to_string(),
+                last: String::new(),
+                ready: None,
+            },
+            false => Verdict {
+                passed: true,
+                how: "in 2s".to_string(),
+                last: String::new(),
+                ready: Some(ready),
+            },
+        };
+        let (job, fields) = self.0.p.settle(job.ticket, &v)?;
+        self.0.b.set("m1", &fields, Some("atrium"), 2);
+        Some(job)
+    }
+
+    fn at(&self) -> (&str, &str) {
+        (self.0.at("status"), self.0.at("review"))
+    }
+}
+
+#[test]
+fn what_passed_lands_once_somebody_else_reviewed_that_commit() {
+    let mut r = R::new();
+    assert!(r.by("rev", "review=pass commit=a").is_err(), "nothing yet");
+    r.by("dev", "status=DONE commit=a").unwrap();
+    assert_eq!((r.at(), r.0.at("author")), ((CHECKING, "pending"), "dev"));
+    r.pass();
+    assert_eq!(r.at(), (IN_REVIEW, "pending"));
+    assert!(r.0.at("check").ends_with(WAITS) && r.0.p.next().is_none());
+    for (by, line, why) in [
+        ("dev", "review=pass commit=a", "somebody else"),
+        ("dev", "status=DONE review=pass commit=a", "somebody else"),
+        ("rev", "review=pass", "say which commit"),
+        ("rev", "review=pass commit=b", "another commit"),
+        ("dev", "author=rev", "atrium's"),
+    ] {
+        let was = r.0.b.get("m1").cloned();
+        assert!(r.by(by, line).unwrap_err().contains(why), "{by}: {line}");
+        assert_eq!(r.0.b.get("m1").cloned(), was, "{by}: {line}");
+    }
+    // Said again it waits on, and whoever repeats it did not do it.
+    r.by("lead", "status=DONE commit=a").unwrap();
+    assert_eq!((r.at(), r.0.at("author")), ((IN_REVIEW, "pending"), "dev"));
+    // It may be claimed by who reviews it.
+    assert!(!r.0.p.holds("m1") && r.0.p.claimed(r.0.b.get("m1")).is_none());
+    r.by("rev", "review=pass commit=a").unwrap();
+    assert_eq!(r.at(), (CHECKING, "pass"));
+    let job = r.0.p.next().unwrap();
+    assert!(job.approved && job.by == "dev" && job.ready.is_some());
+    r.pass();
+    assert_eq!(r.at(), (DONE, "pass"));
+    // Another commit starts without, whatever its author says of it.
+    assert!(r.by("dev", "status=DONE commit=b review=pass").is_err());
+    r.by("dev", "status=DONE commit=b").unwrap();
+    assert_eq!(r.at(), (CHECKING, "pending"));
+    assert!(!r.0.p.next().unwrap().approved);
+}
+
+#[test]
+fn work_that_is_sent_back_is_told_to_its_author_and_needs_a_new_commit() {
+    let mut r = R::new();
+    r.by("dev", "status=DONE commit=a").unwrap();
+    r.pass();
+    r.by("rev", "review=fail commit=a findings=leaks").unwrap();
+    assert_eq!(r.at(), (REVIEW_FAILED, "fail"));
+    let back = r.0.p.returned();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (
+            back[0].job.by.as_str(),
+            back[0].by.as_str(),
+            back[0].findings.as_str()
+        ),
+        ("dev", "rev", "leaks")
+    );
+    assert!(r.0.p.next().is_none() && r.0.p.returned().is_empty());
+    // The same commit asks for another look; it does not land.
+    r.by("dev", "status=DONE commit=a").unwrap();
+    assert_eq!(r.at(), (IN_REVIEW, "pending"));
+    // While it is checked, too: the check is not worth going on with.
+    r.by("dev", "status=DONE commit=b").unwrap();
+    let ticket = r.0.p.next().unwrap().ticket;
+    r.by("rev", "review=fail commit=b").unwrap();
+    assert!(!r.0.p.wants(ticket) && r.at() == (REVIEW_FAILED, "fail"));
+    // A reviewer who changed their mind: checked from the start, and lands.
+    r.by("rev", "review=pass commit=b").unwrap();
+    r.pass();
+    assert_eq!(r.at(), (DONE, "pass"));
+}
+
+#[test]
+fn a_review_that_comes_first_is_kept_while_the_check_runs_and_when_it_could_not() {
+    let mut r = R::new();
+    r.by("dev", "status=DONE commit=a").unwrap();
+    let running = r.0.p.next().unwrap().clone();
+    r.by("rev", "review=pass commit=a").unwrap();
+    assert_eq!(
+        (r.at(), r.0.p.next().unwrap().ticket),
+        ((CHECKING, "pass"), running.ticket)
+    );
+    // The run began before: it did not merge. It is taken up again, and does.
+    let v = Verdict {
+        passed: true,
+        how: "in 2s".to_string(),
+        last: String::new(),
+        ready: Some(Ready {
+            tip: "t".to_string(),
+            merged: "m".to_string(),
+            how: "in 2s".to_string(),
+        }),
+    };
+    assert_eq!(r.0.p.settle(running.ticket, &v), None);
+    assert!(r.0.p.next().unwrap().ready.is_some());
+    // That time the branch is checked out somewhere: no second review for it.
+    let v = Verdict {
+        passed: false,
+        how: "next is checked out".to_string(),
+        last: String::new(),
+        ready: None,
+    };
+    let (_, fields) = r.0.p.settle(running.ticket, &v).unwrap();
+    r.0.b.set("m1", &fields, Some("atrium"), 2);
+    assert_eq!(r.at(), (FAILED, "pass"));
+    r.by("dev", "status=DONE commit=a review=pending").unwrap();
+    assert_eq!(r.at(), (CHECKING, "pass"));
+    r.pass();
+    assert_eq!(r.at(), (DONE, "pass"));
+}
+
+/// The human is nobody's author: what they hand in they may also approve.
+#[test]
+fn the_human_can_approve_what_they_hand_in() {
+    for by in ["operator", "operator:me"] {
+        let mut r = R::new();
+        r.by(by, "status=DONE commit=a review=pass").unwrap();
+        assert_eq!(r.at(), (CHECKING, "pass"));
+        r.pass();
+        assert_eq!(r.at(), (DONE, "pass"));
+        r.by(by, "status=DONE commit=b").unwrap();
+        r.pass();
+        r.by(by, "review=pass commit=b").unwrap();
+        r.pass();
+        assert_eq!(r.at(), (DONE, "pass"));
+    }
+}
+
+#[test]
+fn a_recovered_review_is_waited_for_or_acted_on() {
+    let again = |r: &R| {
+        let mut p = Proofs::new(r.0.p.check().cloned());
+        let out = p.restore(&r.0.b.list(), &resolve);
+        (p, out)
+    };
+    let mut r = R::new();
+    r.by("dev", "status=DONE commit=a").unwrap();
+    // Under way: checked again, and not merged without a review.
+    let (p, _) = again(&r);
+    assert!(!p.next().unwrap().approved);
+    r.pass();
+    let (p, out) = again(&r);
+    assert!(out.is_empty() && p.next().is_none());
+    // Still the author's to leave alone, and a pass still lands it.
+    r.0.p = p;
+    assert!(r.by("dev", "review=pass commit=a").is_err());
+    r.by("rev", "review=pass commit=a").unwrap();
+    let (p, out) = again(&r);
+    let job = p.next().unwrap();
+    assert!(job.approved && job.by == "dev" && out.len() == 1);
+    r.pass();
+    let (p, out) = again(&r);
+    assert!(out.is_empty() && p.next().is_none());
+}
+
+/// The pass was for the commit before: neither now nor after a recovery is it one
+/// for work that got another commit without being called done.
+#[test]
+fn a_pass_does_not_go_over_to_another_commit_of_unfinished_work() {
+    for (line, status) in [("status=WIP commit=B", "WIP"), ("commit=B open=x", FAILED)] {
+        let mut r = R::new();
+        r.by("dev", "status=DONE commit=a").unwrap();
+        let ticket = r.0.p.next().unwrap().ticket;
+        r.by("rev", "review=pass commit=a").unwrap();
+        let v = Verdict {
+            passed: false,
+            how: "exit 1 after 2s".to_string(),
+            last: String::new(),
+            ready: None,
+        };
+        let (_, fields) = r.0.p.settle(ticket, &v).unwrap();
+        r.0.b.set("m1", &fields, Some("atrium"), 2);
+        assert_eq!(r.at(), (FAILED, "pass"));
+        r.by("dev", &line.replace('B', B)).unwrap();
+        assert_eq!(r.at(), (status, ""), "{line}");
+        r.0.p = Proofs::new(r.0.p.check().cloned());
+        r.0.p.restore(&r.0.b.list(), &resolve);
+        r.by("dev", "status=DONE commit=b").unwrap();
+        assert!(!r.0.p.next().unwrap().approved, "{line}");
+    }
+}
+
+/// Without it a review is a note, by anybody and of anything.
+#[test]
+fn a_review_means_nothing_to_the_check_unless_it_is_waited_for() {
+    let mut t = T::new();
+    t.set("review=pass").unwrap();
+    t.set("status=IN-REVIEW author=x").unwrap();
+    t.set("status=DONE commit=a review=pass").unwrap();
+    assert!(!t.p.next().unwrap().approved && t.at("author") == "x");
+    t.end(true);
+    t.set("review=fail").unwrap();
+    assert_eq!((t.at("status"), t.at("review")), (DONE, "fail"));
+    assert!(t.p.returned().is_empty());
+}
+
 #[test]
 fn a_damaged_record_is_no_check_at_all() {
     let mut c = T::new().p.check().cloned().unwrap();
     assert_eq!(Check::from_json(&c.to_json()), Some(c.clone()));
     c.merge_into = Some("next".to_string());
+    c.wait_for_review = true;
     assert_eq!(Check::from_json(&c.to_json()), Some(c.clone()));
     for bad in [
         r#"{"command":"","minutes":1,"base":"/w"}"#,
@@ -245,6 +501,7 @@ fn a_damaged_record_is_no_check_at_all() {
 #[cfg(unix)]
 mod runs {
     use super::super::run::{merge, prepare, resolve, sweep, Running};
+    use super::super::Ready;
     use super::{Check, Job, Verdict};
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -288,6 +545,7 @@ mod runs {
                 minutes: 1,
                 base: self.0.join("wt").to_string_lossy().into_owned(),
                 merge_into: None,
+                wait_for_review: false,
             }
         }
         fn start(&self, command: &str, sha: &str) -> Running {
@@ -299,6 +557,7 @@ mod runs {
                 key: "m1".to_string(),
                 sha: sha.to_string(),
                 by: String::new(),
+                ..Job::default()
             };
             Running::start(check, &job, &self.dir()).unwrap()
         }
@@ -553,10 +812,52 @@ mod runs {
             key: "m1".to_string(),
             sha,
             by: String::new(),
+            ..Job::default()
         };
         let until = Instant::now() + Duration::from_secs(20);
         assert!(merge(&dir, "next", &job, until, &Default::default()).is_err());
         assert_eq!(r.git(&["rev-parse", "HEAD"]), base);
+    }
+
+    /// Checked once, merged when it was reviewed, and checked again only if
+    /// something else landed in between.
+    #[test]
+    fn what_waits_is_merged_as_it_was_checked_unless_the_branch_moved() {
+        let r = Repo::new("waits");
+        let base = r.commit("f", "x");
+        prepare(&r.dir(), "next").unwrap();
+        let runs = r.0.join("runs");
+        let check = Check {
+            merge_into: Some("next".to_string()),
+            wait_for_review: true,
+            ..r.check(&format!("echo x >> {}", runs.display()))
+        };
+        let go = |sha: &str, approved: bool, ready: Option<Ready>| {
+            let job = Job {
+                ticket: 1,
+                key: "m1".to_string(),
+                sha: sha.to_string(),
+                approved,
+                ready,
+                ..Job::default()
+            };
+            r.end(Running::start(&check, &job, &r.dir()).unwrap())
+        };
+        let ran = || std::fs::read_to_string(&runs).unwrap().len() / 2;
+        let next = || r.git(&["rev-parse", "next"]);
+        let (one, two) = (r.aside(&base, "one", ""), r.aside(&base, "two", ""));
+        let (a, b) = (go(&one, false, None), go(&two, false, None));
+        assert!(a.passed && b.passed && a.ready.is_some());
+        assert_eq!((next(), ran()), (base.clone(), 2), "nothing landed");
+        let v = go(&one, true, a.ready.clone());
+        assert!(v.passed && v.how.contains("merged into next"), "{v:?}");
+        assert_eq!((next(), ran()), (a.ready.unwrap().merged, 2), "as checked");
+        let was = b.ready.clone().unwrap().merged;
+        let v = go(&two, true, b.ready);
+        assert!(v.passed && v.ready.is_none(), "{v:?}");
+        assert_eq!(ran(), 3, "with what landed before it");
+        assert_ne!(next(), was);
+        assert_eq!(r.git(&["ls-tree", "--name-only", "next"]), "f\none\ntwo");
     }
 
     #[test]

@@ -193,6 +193,7 @@ fn a_board_item_is_not_done_on_an_agents_word_and_is_kept_while_checked() {
         minutes: 1,
         base: String::new(),
         merge_into: None,
+        wait_for_review: false,
     }));
     for bad in [
         r#""status":"DONE""#,
@@ -223,6 +224,7 @@ fn a_board_item_is_not_done_on_an_agents_word_and_is_kept_while_checked() {
         passed: true,
         how: String::new(),
         last: String::new(),
+        ready: None,
     };
     let (_, fields) = fx.mods.proof.settle(ticket, &pass).unwrap();
     fx.board.set("m1", &fields, Some("atrium"), 2);

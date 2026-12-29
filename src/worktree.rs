@@ -589,6 +589,7 @@ mod tests {
             done_check: None,
             done_check_min: None,
             merge_into: None,
+            wait_for_review: None,
             record: None,
             budget_usd: None,
             budget_stop_after_min: None,

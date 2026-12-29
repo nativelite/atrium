@@ -373,6 +373,16 @@ pub(super) fn banner_lines(launch: &FleetLaunch, facts: &BannerFacts) -> Vec<Str
             warnings
                 .push("done_check needs a git repository here: no board item can be DONE".into());
         }
+        if check.wait_for_review
+            && fleet.agents.len() < 2
+            && !fleet.agents.iter().any(|a| a.can_spawn == Some(true))
+        {
+            warnings.push(
+                "wait_for_review: one agent that may not spawn another has nobody to review its \
+                 work, so nothing lands until you review it"
+                    .into(),
+            );
+        }
     }
     if fleet.record == Some(true) {
         out.push(format!("atrium fleet: {}", atrium::records::TERMS));
