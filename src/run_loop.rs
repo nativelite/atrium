@@ -22,7 +22,9 @@ mod teardown;
 mod tests;
 
 use crate::*;
-pub(crate) use host::{arm_headless, stderr_line, Host};
+#[cfg(unix)]
+pub(crate) use host::stderr_line;
+pub(crate) use host::{arm_headless, Host};
 
 /// What a session is launched with: the three launch paths (a plain launch,
 /// `fleet up` and `recover`) each build one and hand it to [`run`]. Named fields,
