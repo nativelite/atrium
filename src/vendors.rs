@@ -998,9 +998,23 @@ impl AgentState {
     /// response within the part read.
     pub fn context_tokens_for(&self, session_id: Option<&str>) -> Option<u64> {
         let path = self.transcript_for(session_id?)?;
-        crate::cost::context_tokens(&tail(path, CONTEXT_TAIL).ok()?)
+        // Read on the run loop, at every report of a shared pane: start with a
+        // little of the end, where the last response nearly always is, and read
+        // more only when it is not in it.
+        let len = std::fs::metadata(path).ok()?.len();
+        let mut max = CONTEXT_TAIL_FIRST;
+        loop {
+            let found = crate::cost::context_tokens(&tail(path, max).ok()?);
+            if found.is_some() || max >= CONTEXT_TAIL || max >= len {
+                return found;
+            }
+            max = (max * 8).min(CONTEXT_TAIL);
+        }
     }
 }
+
+/// How much of a transcript's end is read first for its last response.
+const CONTEXT_TAIL_FIRST: u64 = 64 * 1024;
 
 /// How much of a transcript's end is searched for its last response. One line
 /// after it can be a large tool result (images reach about 3 MiB).

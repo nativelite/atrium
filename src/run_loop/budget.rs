@@ -13,14 +13,95 @@ use crate::*;
 use atrium::budget::{dollars, Level, Notice};
 
 const TICK_MS: u64 = 1_000;
-/// How often transcripts are priced. They are read whole, on a thread.
+/// How often transcripts are priced, on a thread. Each is read from where the
+/// last pricing stopped.
 const PRICE_MS: u64 = 20_000;
 /// How long between two interrupts of one pane: a second Esc close behind the
 /// first is a command of its own to Claude Code.
 const INTERRUPT_MS: u64 = 10_000;
 
-/// A file's price at the length it had.
-type Priced = HashMap<PathBuf, (u64, Option<f64>)>;
+/// What a file's responses cost, as far as it has been read.
+struct Tally {
+    /// Bytes read: the start of the first line not yet counted.
+    at: u64,
+    /// The last price of each response, by message id.
+    by_id: HashMap<String, Option<f64>>,
+    /// Responses without an id; `None` once one has no price.
+    loose: Option<f64>,
+}
+
+/// Nothing read yet, which costs nothing (not "no price").
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally {
+            at: 0,
+            by_id: HashMap::new(),
+            loose: Some(0.0),
+        }
+    }
+}
+
+impl Tally {
+    fn add(&mut self, line: &str) {
+        match atrium::cost::priced_line(line) {
+            Some((Some(id), usd)) => {
+                self.by_id.insert(id, usd);
+            }
+            Some((None, usd)) => self.loose = self.loose.zip(usd).map(|(a, b)| a + b),
+            None => {}
+        }
+    }
+
+    fn usd(&self) -> Option<f64> {
+        self.by_id
+            .values()
+            .try_fold(self.loose?, |sum, usd| Some(sum + (*usd)?))
+    }
+
+    /// Count what was appended since the last reading. A file that shrank was
+    /// written anew, and is read from the start.
+    fn follow(&mut self, file: &Path, len: u64) -> Option<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        if len < self.at {
+            *self = Tally::default();
+        }
+        if len == self.at {
+            return Some(());
+        }
+        let mut f = std::fs::File::open(file).ok()?;
+        f.seek(SeekFrom::Start(self.at)).ok()?;
+        let mut bytes = Vec::new();
+        f.take(len - self.at).read_to_end(&mut bytes).ok()?;
+        // Only whole lines: one being written is counted at the next reading,
+        // unless it already parses whole.
+        let whole = match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(i) if i + 1 < bytes.len() => {
+                let tail = String::from_utf8_lossy(&bytes[i + 1..]);
+                if json::parse(tail.trim()).is_ok() {
+                    bytes.len()
+                } else {
+                    i + 1
+                }
+            }
+            Some(i) => i + 1,
+            None => {
+                let all = String::from_utf8_lossy(&bytes);
+                if json::parse(all.trim()).is_ok() {
+                    bytes.len()
+                } else {
+                    0
+                }
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes[..whole]);
+        text.lines().for_each(|l| self.add(l));
+        self.at += whole as u64;
+        Some(())
+    }
+}
+
+/// Each transcript's tally.
+type Priced = HashMap<PathBuf, Tally>;
 
 /// What a pricing thread sends back: each pane's total, and its cache.
 type Prices = (Vec<(AgentId, String, Option<f64>)>, Priced);
@@ -33,10 +114,17 @@ pub(super) struct Watch {
     pricing: Option<Receiver<Prices>>,
     priced: Priced,
     interrupted: HashMap<usize, u64>,
+    /// Panes told to save their work since they went over the limit.
+    warned: std::collections::HashSet<usize>,
 }
 
-/// The price of a transcript and of its subagents' beside it.
-fn price(transcript: &Path, cache: &mut Priced) -> Option<f64> {
+/// How the save-your-work warning starts: it is taken back by it, undelivered,
+/// once the limit no longer holds.
+const WARNING: &str = "[atrium] The budget is spent.";
+
+/// The price of a transcript and of its subagents' beside it. Their tallies
+/// move from `cache` to `next`, so what no pane reads any more is dropped.
+fn price(transcript: &Path, cache: &mut Priced, next: &mut Priced) -> Option<f64> {
     let mut files = vec![transcript.to_path_buf()];
     if let Ok(dir) = std::fs::read_dir(transcript.with_extension("").join("subagents")) {
         files.extend(
@@ -48,16 +136,13 @@ fn price(transcript: &Path, cache: &mut Priced) -> Option<f64> {
     let mut sum = Some(0.0);
     for file in files {
         let len = std::fs::metadata(&file).ok()?.len();
-        let usd = match cache.get(&file) {
-            Some((at, usd)) if *at == len => *usd,
-            _ => {
-                let bytes = std::fs::read(&file).ok()?;
-                let text = String::from_utf8_lossy(&bytes);
-                atrium::cost::read_transcript("", &text).usd
-            }
-        };
-        cache.insert(file, (len, usd));
-        sum = sum.zip(usd).map(|(a, b)| a + b);
+        let mut tally = cache
+            .remove(&file)
+            .or_else(|| next.remove(&file))
+            .unwrap_or_default();
+        tally.follow(&file, len)?;
+        sum = sum.zip(tally.usd()).map(|(a, b)| a + b);
+        next.insert(file, tally);
     }
     sum
 }
@@ -70,6 +155,7 @@ impl RunState<'_> {
                 self.budget = Watch::default();
                 for (id, _) in ctl_server::ctl_candidates(&self.windows) {
                     self.mods.budget.watch(id.0, &[], 0);
+                    ctl_server::untell(&mut self.pending_sends, id, WARNING);
                 }
                 atrium::budget::set_session_book(self.mods.budget.book.clone());
                 self.force_repaint = true;
@@ -136,11 +222,12 @@ impl RunState<'_> {
         let started = std::thread::Builder::new()
             .name("atrium-budget".to_string())
             .spawn(move || {
+                let mut next = Priced::new();
                 let prices = work
                     .into_iter()
-                    .map(|(id, session, path)| (id, session, price(&path, &mut cache)))
+                    .map(|(id, session, path)| (id, session, price(&path, &mut cache, &mut next)))
                     .collect();
-                let _ = tx.send((prices, cache));
+                let _ = tx.send((prices, next));
             });
         self.budget.pricing = started.is_ok().then_some(rx);
     }
@@ -245,27 +332,42 @@ impl RunState<'_> {
         self.budget
             .interrupted
             .retain(|id, _| panes.iter().any(|(p, _)| p.0 == *id));
+        self.budget
+            .warned
+            .retain(|id| panes.iter().any(|(p, _)| p.0 == *id));
         for (id, working) in panes {
             let chain = ctl_server::chain(&self.windows, id);
             let first = self.mods.budget.watch(id.0, &chain, now);
-            if !working {
+            let over = self.mods.budget.book.stop_after_min.is_some()
+                && self.mods.budget.reached(&chain).is_some();
+            if first || !over {
+                // A new time over the limit, or the limit was raised: what was
+                // said before no longer holds.
+                self.budget.warned.remove(&id.0);
+                ctl_server::untell(&mut self.pending_sends, id, WARNING);
+            }
+            if !working || !over {
                 continue;
             }
             if !self.mods.budget.held(id.0) {
                 // An idle agent is not woken for it: that is a turn to pay for.
-                if first {
+                // It is told the first time it is seen working.
+                if self.budget.warned.insert(id.0) {
                     let grace = self.mods.budget.book.stop_after_min.unwrap_or(0);
                     ctl_server::tell(
                         &mut self.pending_sends,
                         id,
                         format!(
-                            "[atrium] The budget is spent. Commit or write down your work now, \
-                             start nothing new, then stop: you are paused in {grace} min."
+                            "{WARNING} Commit or write down your work now, start nothing new, \
+                             then stop: you are paused in {grace} min."
                         ),
                     );
                 }
                 continue;
             }
+            // Paused: a warning still queued would arrive once the pause is
+            // lifted, and tell it to stop when it may go on.
+            ctl_server::untell(&mut self.pending_sends, id, WARNING);
             let last = self.budget.interrupted.get(&id.0).copied();
             if last.is_some_and(|at| now.saturating_sub(at) < INTERRUPT_MS) {
                 continue;
@@ -309,13 +411,59 @@ mod tests {
         };
         let main = dir.join("s.jsonl");
         let mut cache = Priced::new();
-        assert_eq!(price(&main, &mut cache), None, "no transcript yet");
+        let mut price = |p: &Path| {
+            let mut next = Priced::new();
+            let usd = price(p, &mut cache, &mut next);
+            cache = next;
+            usd
+        };
+        assert_eq!(price(&main), None, "no transcript yet");
         std::fs::write(&main, line("claude-sonnet-5-6", 100_000)).unwrap();
-        assert_eq!(price(&main, &mut cache), Some(1.0));
+        assert_eq!(price(&main), Some(1.0));
         std::fs::write(subs.join("a.jsonl"), line("claude-sonnet-5-6", 50_000)).unwrap();
-        assert_eq!(price(&main, &mut cache), Some(1.5));
+        assert_eq!(price(&main), Some(1.5));
         std::fs::write(subs.join("b.jsonl"), line("who-knows", 1)).unwrap();
-        assert_eq!(price(&main, &mut cache), None);
+        assert_eq!(price(&main), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_growing_transcript_is_read_from_where_it_was_left() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("atrium-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let line = |id: &str, n: u64| {
+            format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"model\":\"claude-sonnet-5-6\",\"usage\":{{\"output_tokens\":{n}}}}}}}\n"
+            )
+        };
+        let mut t = Tally::default();
+        let append = |text: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+                .unwrap();
+            f.write_all(text.as_bytes()).unwrap();
+            std::fs::metadata(&file).unwrap().len()
+        };
+        let len = append(&line("a", 100_000));
+        t.follow(&file, len).unwrap();
+        assert_eq!(t.usd(), Some(1.0));
+        // A response's later line replaces its earlier one; half a line waits.
+        let more = line("a", 200_000) + &line("b", 100_000);
+        let len = append(&more[..more.len() - 10]);
+        t.follow(&file, len).unwrap();
+        assert_eq!(t.usd(), Some(2.0));
+        let len = append(&more[more.len() - 10..]);
+        t.follow(&file, len).unwrap();
+        assert_eq!(t.usd(), Some(3.0));
+        // Written anew, shorter: counted from the start.
+        std::fs::write(&file, line("c", 50_000)).unwrap();
+        t.follow(&file, std::fs::metadata(&file).unwrap().len())
+            .unwrap();
+        assert_eq!(t.usd(), Some(0.5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

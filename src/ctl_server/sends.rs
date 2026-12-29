@@ -295,6 +295,17 @@ pub(crate) fn tell(pending: &mut Vec<PendingSend>, target: AgentId, text: String
     queue_send(pending, target, text, SendOrigin::Ctl, SentBy::default());
 }
 
+/// Take back atrium's words for `target` that start with `prefix`, where none
+/// of them has been typed yet: what they said no longer holds.
+pub(crate) fn untell(pending: &mut Vec<PendingSend>, target: AgentId, prefix: &str) {
+    pending.retain(|ps| {
+        !(ps.target == target
+            && ps.origin == SendOrigin::Ctl
+            && ps.written == 0
+            && ps.text.starts_with(prefix))
+    });
+}
+
 /// Queue `text` for `target` unless that target already holds its origin's cap
 /// of undelivered entries ([`MAX_PENDING_PER_TARGET`] sends,
 /// [`MAX_PENDING_WAKES_PER_TARGET`] wakes). Returns whether it was queued.

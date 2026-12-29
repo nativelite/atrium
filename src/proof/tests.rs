@@ -104,6 +104,36 @@ fn done_waits_for_the_check_and_only_atrium_says_it() {
 }
 
 #[test]
+fn a_status_that_says_not_done_is_not_done() {
+    for word in [
+        "incomplete",
+        "undone",
+        "not done",
+        "NOT-DONE",
+        "unshipped",
+        "almost done",
+        "shipping",
+    ] {
+        assert!(!crate::proof::reads_done(word), "{word}");
+        let mut t = T::new();
+        t.set(&format!("status={word} commit=a")).unwrap();
+        assert_ne!(t.at("status"), CHECKING, "{word}");
+    }
+    for word in [
+        "done",
+        "DONE",
+        "Shipped",
+        "complete",
+        "Completed",
+        "ok",
+        "all-done!",
+        "done: tests green",
+    ] {
+        assert!(crate::proof::reads_done(word), "{word}");
+    }
+}
+
+#[test]
 fn every_word_the_board_shows_as_done_is_checked() {
     for word in ["done", "Shipped", "COMPLETE", "ok", "all-done!"] {
         let mut t = T::new();

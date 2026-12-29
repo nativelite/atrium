@@ -28,4 +28,4 @@ pub(crate) use panes::{
 pub(crate) use reply::truncate;
 pub(crate) use screen::dialog_on_screen;
 pub(crate) use sends::screen_has;
-pub(crate) use sends::{flush_sends, tell, PendingSend};
+pub(crate) use sends::{flush_sends, tell, untell, PendingSend};

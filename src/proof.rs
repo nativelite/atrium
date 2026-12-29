@@ -149,9 +149,27 @@ fn landed_text(branch: &str) -> String {
 }
 
 /// Does a status claim the work is finished? The words the board shows as done.
+///
+/// Judged word by word, never by substring: `incomplete`, `undone` and
+/// `not done` hold a done word inside them but say the opposite, and this
+/// decides what is checked and merged.
 pub fn reads_done(status: &str) -> bool {
+    const DONE: [&str; 7] = [
+        "done",
+        "ship",
+        "ships",
+        "shipped",
+        "complete",
+        "completed",
+        "ok",
+    ];
+    const NOT: [&str; 6] = ["not", "never", "almost", "nearly", "partly", "partially"];
     let s = status.to_ascii_lowercase();
-    s.contains("done") || s.contains("ship") || s.contains("complete") || s == "ok"
+    let words: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|w| DONE.contains(w)) && !words.iter().any(|w| NOT.contains(w))
 }
 
 /// What a `review` field says of the work: it is good, it is not, or (`None`)

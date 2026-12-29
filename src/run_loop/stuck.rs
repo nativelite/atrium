@@ -56,13 +56,24 @@ pub(super) fn pane_named_lead(windows: &[Window]) -> Option<&Pane> {
     panes.find(|q| q.role.as_deref() == Some("lead") && !q.exited)
 }
 
-/// Who gives a pane direction: its parent; for a fleet's own agents, which have
-/// none, the pane named `lead`; else nobody, which is the human.
+/// Who gives a pane direction: its nearest live ancestor; for a fleet's own
+/// agents, which have none, or a pane whose spawners have all exited, the pane
+/// named `lead`; else nobody, which is the human.
 pub(super) fn lead_of(windows: &[Window], id: AgentId) -> Option<String> {
-    pane_by_agent(windows, id)
-        .and_then(|p| p.parent)
-        .and_then(|up| pane_by_agent(windows, up))
-        .or_else(|| pane_named_lead(windows))
+    let mut up = pane_by_agent(windows, id).and_then(|p| p.parent);
+    let mut live = None;
+    // Bounded: a parent chain is short, and must not loop on a bad one.
+    for _ in 0..32 {
+        let Some(q) = up.and_then(|u| pane_by_agent(windows, u)) else {
+            break;
+        };
+        if !q.exited {
+            live = Some(q);
+            break;
+        }
+        up = q.parent;
+    }
+    live.or_else(|| pane_named_lead(windows))
         .filter(|q| q.agent_id != id && !q.exited)
         .map(|q| pane_label(q.agent_id, q.role.as_deref()))
 }

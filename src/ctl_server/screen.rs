@@ -36,12 +36,33 @@ fn rows(screen: &ansi::Screen) -> Vec<String> {
 }
 
 /// Does the pane's screen end in a prompt that waits for a person?
+///
+/// Read from the bottom, and only as far as the last [`FOOTER_ROWS`] rows with
+/// anything on them: this runs after every refresh and every served request.
 pub(crate) fn dialog_on_screen(p: &Pane) -> bool {
-    let rows = rows(p.term.screen());
-    let mut last = rows.iter().rev().filter(|r| !r.is_empty());
-    last.by_ref()
-        .take(FOOTER_ROWS)
-        .any(|r| r.to_lowercase().contains(DIALOG_FOOTER))
+    let screen = p.term.screen();
+    let mut row = String::with_capacity(screen.cols());
+    let mut seen = 0;
+    for r in (0..screen.rows()).rev() {
+        row.clear();
+        row.extend(
+            (0..screen.cols())
+                .map(|c| screen.cell(r, c))
+                .filter(|c| c.width != ansi::CellWidth::Continuation)
+                .map(|c| c.ch),
+        );
+        if row.trim().is_empty() {
+            continue;
+        }
+        if row.to_lowercase().contains(DIALOG_FOOTER) {
+            return true;
+        }
+        seen += 1;
+        if seen == FOOTER_ROWS {
+            return false;
+        }
+    }
+    false
 }
 
 /// How long a key has to show on the screen before the next may be pressed. A

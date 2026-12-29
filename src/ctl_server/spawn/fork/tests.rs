@@ -13,6 +13,26 @@ fn src(args: &[&str]) -> Source {
 }
 
 #[test]
+fn a_flag_value_is_not_a_prompt() {
+    let source = src(&["claude"]);
+    for argv in [
+        &["claude", "--add-dir", "../shared"][..],
+        &["claude", "--add-dir", "a", "b", "--model", "opus"],
+        &["claude", "--settings", "f.json"],
+        &["claude", "--append-system-prompt", "be brief"],
+        &["claude", "--mcp-config=x.json", "--verbose"],
+    ] {
+        assert!(added_args(&v(argv), &source).is_ok(), "{argv:?}");
+    }
+    for argv in [
+        &["claude", "--verbose", "do the task"][..],
+        &["claude", "--settings", "f.json", "do the task"],
+    ] {
+        assert!(added_args(&v(argv), &source).is_err(), "{argv:?}");
+    }
+}
+
+#[test]
 fn a_fork_resumes_the_source_on_its_model_and_effort() {
     let source = src(&["claude", "--model=opus", "--effort", "low"]);
     assert_eq!(

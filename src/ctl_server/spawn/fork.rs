@@ -71,6 +71,56 @@ fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     found
 }
 
+/// claude flags that take the next word as their value.
+const CLAUDE_VALUE_FLAGS: &[&str] = &[
+    "--model",
+    "--effort",
+    "--fallback-model",
+    "--settings",
+    "--setting-sources",
+    "--managed-settings",
+    "--system-prompt",
+    "--system-prompt-file",
+    "--append-system-prompt",
+    "--append-system-prompt-file",
+    "--permission-mode",
+    "--permission-prompt-tool",
+    "--output-format",
+    "--input-format",
+    "--json-schema",
+    "--session-id",
+    "--agent",
+    "--agents",
+    "--max-turns",
+    "--max-budget-usd",
+    "--name",
+    "--plugin-url",
+    "--project-config-root",
+    "--proactivity",
+    "--teammate-mode",
+    "--agent-id",
+    "--agent-name",
+    "--agent-type",
+    "--agent-color",
+    "--team-name",
+    "--parent-session-id",
+    "--lead-verify-key",
+];
+
+/// claude flags that take every word up to the next flag.
+const CLAUDE_LIST_FLAGS: &[&str] = &[
+    "--add-dir",
+    "--mcp-config",
+    "--allowedTools",
+    "--allowed-tools",
+    "--disallowedTools",
+    "--disallowed-tools",
+    "--tools",
+    "--betas",
+    "--plugin-dir",
+    "--plugin-dir-no-mcp",
+];
+
 /// What atrium appends to a fork's command, or why the command is refused.
 /// `argv` is the vetted command. Pure.
 pub(super) fn added_args(argv: &[String], source: &Source) -> Result<Vec<String>, String> {
@@ -84,10 +134,17 @@ pub(super) fn added_args(argv: &[String], source: &Source) -> Result<Vec<String>
         );
     }
     // A positional argument is the agent's first prompt, and a fork's first
-    // input has to be its identity.
-    let mut rest = argv[1..].iter();
+    // input has to be its identity. Read the line as claude does: a flag's
+    // value is not a prompt, and a list flag takes every word up to the next
+    // flag.
+    let mut rest = argv[1..].iter().peekable();
     while let Some(a) = rest.next() {
-        if a == "--model" || a == "--effort" {
+        if a.contains('=') && a.starts_with("--") {
+            continue;
+        }
+        if CLAUDE_LIST_FLAGS.contains(&a.as_str()) {
+            while rest.next_if(|w| !w.starts_with('-')).is_some() {}
+        } else if CLAUDE_VALUE_FLAGS.contains(&a.as_str()) {
             rest.next();
         } else if !a.starts_with('-') {
             return Err(

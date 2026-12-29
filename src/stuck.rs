@@ -147,6 +147,23 @@ fn clip(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
+/// Does a shell command line run `program` as one of its commands? Only the
+/// first word after a separator (`;`, `&`, `|`, `(`, newline, …) counts, so
+/// `grep "pass through " src` does not run `gh`.
+fn runs_program(command: &str, program: &str) -> bool {
+    command
+        .split([';', '&', '|', '(', ')', '{', '}', '\n', '`'])
+        .filter_map(|part| {
+            part.split_whitespace()
+                // `FOO=1 gh …`, `sudo gh …`, `do gh …`: skip the prefix.
+                .find(|w| {
+                    !w.contains('=')
+                        && !matches!(*w, "sudo" | "env" | "time" | "nice" | "do" | "then")
+                })
+        })
+        .any(|first| first == program || first.ends_with(&format!("/{program}")))
+}
+
 fn call_of(block: &Value) -> Option<(String, Call)> {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let id = text(block, "id")?;
@@ -160,7 +177,9 @@ fn call_of(block: &Value) -> Option<(String, Call)> {
     let waits = name.contains("atrium")
         || ["TaskOutput", "BashOutput", "TaskGet", "TaskList", "Monitor"].contains(&name.as_str())
         || runs("atrium ctl");
-    let polls = runs("sleep ") || runs("gh ");
+    let polls = command
+        .as_deref()
+        .is_some_and(|c| runs_program(c, "sleep") || runs_program(c, "gh"));
     let step = match (&command, about) {
         (Some(c), _) => clip(c, 80),
         (None, Some(a)) => clip(&format!("{name} {a}"), 80),
@@ -397,6 +416,37 @@ mod tests {
     fn trips(n: usize, make: impl Fn(usize) -> String) -> Option<usize> {
         let mut r = Reader::default();
         (1..=n).find(|i| feed(&mut r, &make(*i), 5).repeat.is_some())
+    }
+
+    #[test]
+    fn only_a_command_that_runs_gh_or_sleep_polls() {
+        for c in [
+            "gh pr checks 3",
+            "sleep 30 && gh run view",
+            "cd x; gh api y",
+            "GH_PAGER= gh pr view",
+            "while true; do gh run list; sleep 5; done",
+            "/usr/bin/sleep 5",
+        ] {
+            assert!(runs_program(c, "gh") || runs_program(c, "sleep"), "{c}");
+        }
+        for c in [
+            "grep -rn \"pass through \" src",
+            "echo high enough",
+            "cargo test sleep_",
+        ] {
+            assert!(!runs_program(c, "gh") && !runs_program(c, "sleep"), "{c}");
+        }
+        // A successful repeat of a search that merely says "through " is stuck.
+        let same = |i: usize| {
+            step(
+                i,
+                "grep -rn \"pass through \" src",
+                "src/a.rs:1: pass through ",
+                false,
+            )
+        };
+        assert!(trips(30, same).is_some());
     }
 
     #[test]

@@ -210,6 +210,22 @@ pub fn after(text: &str, skip: u64) -> (Part, u64, Option<String>) {
     (part, count, last)
 }
 
+/// One transcript line priced as [`read_transcript`] prices it: the response's
+/// message id and what it cost (`None` when its model has no price). `None` for
+/// a line that is not one of the session's own responses. A response spans
+/// several lines repeating its id, and the last one counts: a reader that
+/// follows a growing transcript keeps the last price per id.
+pub fn priced_line(line: &str) -> Option<(Option<String>, Option<f64>)> {
+    let (id, r) = response_of(line)?;
+    if r.inherited {
+        return None;
+    }
+    if r.tokens == Tokens::default() {
+        return Some((id, Some(0.0)));
+    }
+    Some((id, price(&r.model).map(|p| r.tokens.usd(&p))))
+}
+
 /// Read one transcript.
 pub fn read_transcript(file: &str, text: &str) -> Session {
     let mut s = Session {
