@@ -109,6 +109,9 @@ pub struct Fleet {
     pub done_check: Option<String>,
     /// `done_check_min`: how many minutes it may take.
     pub done_check_min: Option<u64>,
+    /// `merge_into`: the branch what passed the check is merged into. Absent,
+    /// atrium merges nothing.
+    pub merge_into: Option<String>,
     /// `record`: keep a record of each finished board item ([`crate::records`]).
     pub record: Option<bool>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
@@ -258,6 +261,7 @@ impl Fleet {
             base: crate::worktree::base_dir(self, cwd)
                 .to_string_lossy()
                 .into_owned(),
+            merge_into: self.merge_into.clone(),
         })
     }
 
@@ -518,6 +522,22 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         ),
         None => None,
     };
+    let merge_into = match get("merge_into") {
+        Some(_) if done_check.is_none() => {
+            return Err(format!(
+            "fleet {name:?}: \"merge_into\" needs a \"done_check\": only what passed one is merged"
+        ))
+        }
+        Some(v) => Some(
+            v.as_str()
+                .filter(|b| crate::proof::branch_name(b))
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"merge_into\" must be the name of a branch")
+                })?,
+        ),
+        None => None,
+    };
     let subagents_keep =
         match get("subagents_keep") {
             Some(v) => Some(v.as_bool().ok_or_else(|| {
@@ -678,6 +698,7 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         stuck_after,
         done_check,
         done_check_min,
+        merge_into,
         record,
         identity,
         context,

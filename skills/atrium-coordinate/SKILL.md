@@ -78,7 +78,11 @@ Put this in every build brief. Done means all four:
    In a fleet with a `done_check` the item then reads `CHECKING`: atrium runs the
    check on that commit and sets `DONE` or `CHECK-FAILED` itself. Go by the board,
    not by a teammate's "done" on the bus, and reap the teammate only once it
-   reads `DONE`: a failure is typed into its pane for it to fix.
+   reads `DONE`: a failure is typed into its pane for it to fix. Where the fleet
+   sets `merge_into`, `DONE` also means atrium merged it into that branch: do not
+   merge items yourself, never check that branch out (nothing lands while somebody
+   is on it), and have each builder run `git merge <branch>` in its worktree before
+   it starts another item.
 3. **Reasoning that must outlive the session** (a rejected approach, a hazard,
    a known limit) goes where it survives. If the repo has `.rationale/`, record it
    as a `rat` node anchored to the code:

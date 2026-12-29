@@ -117,6 +117,7 @@ The file is read **read-only**. atrium never writes it.
 | `done_check` | optional | A command atrium runs on an item's commit before the board says `DONE`, such as `"cargo test"`. **Off unless set.** Needs `allow_ctl` and a git repository. See [Proven done](#proven-done). |
 | `record` | optional | `true` keeps a record of each finished board item, for `atrium records`. **Off unless set.** Needs `allow_ctl`. See [Task records](#task-records). |
 | `done_check_min` | optional | How many minutes that command may take, 1 to 600 (default 30). |
+| `merge_into` | optional | A branch atrium merges each item into once it passed `done_check` together with what is there, such as `"next"`. **Off unless set.** See [Merging what passed](#merging-what-passed). |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
 | `trust` | optional | The trust posture the whole fleet runs at. |
@@ -346,6 +347,53 @@ are used as they are on disk.
   the lead should go by the board.
 - One repository: the one you launched from. An item that has no commit there
   cannot be `DONE`; give it another status, such as `REVIEWED`.
+- A check that could not be made at all (no space, no such branch) is not the
+  agent's to fix: it is put to you as a decision.
+
+## Merging what passed
+
+Off unless you set it. Name a branch, and atrium merges finished work into it,
+with no agent and no tokens spent on it:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "merge_into": "next" }
+```
+
+When an agent sets an item `DONE`, atrium takes `next` as it is, merges the item's
+commit into it in a folder of its own, and runs the check on **the two together**.
+
+- **It passes:** `next` moves to that merge and the item reads `DONE`, with
+  `check=passed <commit> in 41s; merged into next as <merge>`.
+- **It fails:** `next` stays as it was, and the item reads `CHECK-FAILED`. The agent
+  is told to merge `next` into its own branch and fix it there: the work may be fine
+  alone and break with something that landed before it.
+- **It conflicts:** the same, with the files named.
+
+Items land one at a time, in the order they were said to be done, each checked on
+top of all before it. So every state atrium
+moves `next` to has passed your check, and a long run leaves one branch to look at in place of one per agent. Each item is a
+merge of its own, `Merge <item> (<commit>)`, so one can be taken out again with
+`git revert -m 1 <merge>`.
+
+**The branch** is made where you are (`HEAD`) if there is none, and is used as it is
+if there is one. It must not be checked out anywhere, in your folder or an agent's:
+the files there would stay behind. atrium refuses the launch if it is, and asks you
+if that happens later. This is also why it cannot be the branch you are on; when you
+are happy with it, take it yourself: `git merge next`. Your folder, your branch and
+any remote are never touched.
+
+**Good to know:**
+
+- What lands was checked, not reviewed. A review that fails afterwards is answered
+  with a new commit on the same item, which lands on top.
+- A commit brings all it is built on. Work an agent committed on the same branch and
+  has not finished comes along.
+- Agents start from what you had checked out and do not see `next` by themselves.
+  Have them run `git merge next` before a new item; fewer conflicts come up.
+- No hooks of the repository run for these merges, and they are not signed.
+- `ATRIUM_COMMIT` is the item's commit; `HEAD` in the check is the merge.
+- Agents run as your user, so one could move the branch itself. What atrium merges
+  after that is checked with it.
 
 ## Task records
 

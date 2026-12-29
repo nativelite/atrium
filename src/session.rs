@@ -808,6 +808,7 @@ mod tests {
                 command: "cargo test".to_string(),
                 minutes: 20,
                 base: "/w".to_string(),
+                merge_into: Some("next".to_string()),
             }),
             trust: Some(crate::ctl::TrustMode::Auto),
             allow_ctl: true,

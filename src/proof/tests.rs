@@ -23,6 +23,7 @@ impl T {
             command: "t".to_string(),
             minutes: 1,
             base: "/w".to_string(),
+            merge_into: None,
         };
         T {
             p: Proofs::new(Some(check)),
@@ -203,14 +204,37 @@ fn a_recovered_board_keeps_what_passed_and_checks_the_rest() {
     assert_eq!((first.key.as_str(), first.by.as_str()), ("m2", "dev"));
 }
 
+/// Passed before there was a branch to merge into, or into another: not there yet.
+#[test]
+fn a_recovered_item_that_did_not_land_on_the_branch_is_checked_again() {
+    let mut t = T::new();
+    let mut check = t.p.check().cloned().unwrap();
+    check.merge_into = Some("next".to_string());
+    for (end, again) in [
+        ("in 2s", true),
+        ("in 2s; merged into nex as 012", true),
+        ("in 2s; merged into next as 012", false),
+    ] {
+        let said = passed_text(A, end);
+        let fields = [("status", DONE), ("commit", A), ("check", &said)];
+        let fields: Fields = fields.iter().map(|(k, v)| field(k, v)).collect();
+        t.b.set("m1", &fields, Some("dev"), 1);
+        let mut p = Proofs::new(Some(check.clone()));
+        assert_eq!(!p.restore(&t.b.list(), &resolve).is_empty(), again, "{end}");
+    }
+}
+
 #[test]
 fn a_damaged_record_is_no_check_at_all() {
-    let c = T::new().p.check().cloned().unwrap();
+    let mut c = T::new().p.check().cloned().unwrap();
+    assert_eq!(Check::from_json(&c.to_json()), Some(c.clone()));
+    c.merge_into = Some("next".to_string());
     assert_eq!(Check::from_json(&c.to_json()), Some(c.clone()));
     for bad in [
         r#"{"command":"","minutes":1,"base":"/w"}"#,
         r#"{"command":"t","minutes":0,"base":"/w"}"#,
         r#"{"command":"t","base":"/w"}"#,
+        r#"{"command":"t","minutes":1,"base":"/w","merge_into":"-f"}"#,
         "true",
     ] {
         assert_eq!(Check::from_json(&json::parse(bad).unwrap()), None, "{bad}");
@@ -220,7 +244,7 @@ fn a_damaged_record_is_no_check_at_all() {
 /// The runs themselves, against a real repository.
 #[cfg(unix)]
 mod runs {
-    use super::super::run::{resolve, sweep, Running};
+    use super::super::run::{merge, prepare, resolve, sweep, Running};
     use super::{Check, Job, Verdict};
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -263,19 +287,40 @@ mod runs {
                 command: command.to_string(),
                 minutes: 1,
                 base: self.0.join("wt").to_string_lossy().into_owned(),
+                merge_into: None,
             }
         }
         fn start(&self, command: &str, sha: &str) -> Running {
+            self.start_with(&self.check(command), sha)
+        }
+        fn start_with(&self, check: &Check, sha: &str) -> Running {
             let job = Job {
                 ticket: 1,
                 key: "m1".to_string(),
                 sha: sha.to_string(),
                 by: String::new(),
             };
-            Running::start(&self.check(command), &job, &self.dir()).unwrap()
+            Running::start(check, &job, &self.dir()).unwrap()
         }
         fn run(&self, command: &str, sha: &str) -> Verdict {
-            let r = self.start(command, sha);
+            self.end(self.start(command, sha))
+        }
+        fn merge(&self, command: &str, sha: &str) -> Verdict {
+            let check = Check {
+                merge_into: Some("next".to_string()),
+                ..self.check(command)
+            };
+            self.end(self.start_with(&check, sha))
+        }
+        /// A commit off `from` on no branch that is checked out.
+        fn aside(&self, from: &str, file: &str, text: &str) -> String {
+            let back = self.git(&["branch", "--show-current"]);
+            self.git(&["checkout", "-q", "--detach", from]);
+            let sha = self.commit(file, text);
+            self.git(&["checkout", "-q", &back]);
+            sha
+        }
+        fn end(&self, r: Running) -> Verdict {
             let by = Instant::now() + Duration::from_secs(20);
             loop {
                 if let Some(v) = r.poll() {
@@ -379,6 +424,150 @@ mod runs {
         r.git(&["branch", "abcdef1"]);
         assert!(resolve(&r.dir(), "abcdef1").is_err());
         assert!(resolve(Path::new("/"), &sha).is_err());
+    }
+
+    /// Two pieces of work that pass alone and not together: the second does not
+    /// land, and the branch still passes.
+    #[test]
+    fn work_lands_on_what_landed_before_it_and_only_when_both_pass() {
+        let r = Repo::new("land");
+        let base = r.commit("f", "x");
+        assert_eq!(prepare(&r.dir(), "next"), Ok(None));
+        let next = || r.git(&["rev-parse", "next"]);
+        assert_eq!(next(), base, "made where the human is");
+        let one = r.aside(&base, "one", "");
+        let two = r.aside(&base, "two", "");
+        let three = r.aside(&base, "three", "");
+        let not_both = "! test -e one || ! test -e two";
+        let v = r.merge(not_both, &one);
+        let landed = next();
+        assert!(
+            v.passed
+                && r.git(&["show", "--format=%s", "-s", "next"])
+                    .starts_with("Merge m1 (")
+        );
+        let tail = format!("s; merged into next as {}", &landed[..12]);
+        assert!(v.how.ends_with(&tail), "{v:?}");
+        assert!(r.run(not_both, &two).passed, "alone it is fine");
+        let v = r.merge(not_both, &two);
+        assert_eq!((v.kind(), next()), ("CheckFailed", landed.clone()));
+        assert!(r.merge(not_both, &three).passed);
+        assert_eq!(r.git(&["rev-parse", "next^"]), landed);
+        // What is in it already is checked and changes nothing.
+        let landed = next();
+        assert!(r.merge(not_both, &one).passed && next() == landed);
+        assert!(r.dir().join("f").exists() && !r.dir().join("one").exists());
+    }
+
+    #[test]
+    fn a_conflict_names_the_files_and_changes_nothing() {
+        let r = Repo::new("conflict");
+        let base = r.commit("f", "x");
+        prepare(&r.dir(), "next").unwrap();
+        let (a, b) = (r.aside(&base, "f", "a"), r.aside(&base, "f", "b"));
+        assert!(r.merge("true", &a).passed);
+        let was = r.git(&["rev-parse", "next"]);
+        let v = r.merge("true", &b);
+        assert_eq!(
+            (v.kind(), v.how.as_str(), v.last.as_str()),
+            ("MergeConflict", "conflicts with next", "f")
+        );
+        assert_eq!(r.git(&["rev-parse", "next"]), was);
+    }
+
+    #[test]
+    fn a_branch_somebody_is_on_or_that_is_gone_is_left_alone() {
+        let r = Repo::new("branch");
+        let base = r.commit("f", "x");
+        let work = r.aside(&base, "g", "");
+        let v = r.merge("true", &work);
+        assert_eq!(v.kind(), "CheckNotRun");
+        assert!(v.how.contains("no branch next"), "{v:?}");
+        r.git(&["checkout", "-qb", "next"]);
+        assert!(prepare(&r.dir(), "next")
+            .unwrap_err()
+            .contains("checked out in"));
+        let v = r.merge("true", &work);
+        assert_eq!(v.kind(), "CheckNotRun");
+        assert!(v.how.contains("checked out in"), "{v:?}");
+        assert_eq!(r.git(&["rev-parse", "next"]), base);
+        // Taken up while the check runs: seen before it is moved.
+        r.git(&["checkout", "-q", "--detach"]);
+        let v = r.merge(
+            &format!("git -C {} checkout -q next", r.dir().display()),
+            &work,
+        );
+        assert!(!v.passed && v.how.contains("checked out in"), "{v:?}");
+        assert_eq!(r.git(&["rev-parse", "next"]), base);
+        for bad in ["a..b", "a b", "x.lock", "@{-1}"] {
+            assert!(prepare(&r.dir(), bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Somebody else's commit on the branch while a check ran is kept, and what
+    /// lands was checked with it.
+    #[test]
+    fn a_branch_that_moved_is_checked_again_and_nothing_on_it_is_lost() {
+        let r = Repo::new("moved");
+        let base = r.commit("f", "x");
+        prepare(&r.dir(), "next").unwrap();
+        let theirs = r.aside(&base, "theirs", "");
+        let work = r.aside(&base, "g", "");
+        let runs = r.0.join("runs");
+        let command = format!(
+            "ls >> {0}; git -C {1} update-ref refs/heads/next {theirs}; echo - >> {0}",
+            runs.display(),
+            r.dir().display(),
+        );
+        // The first run moves it. The second starts from there, moves nothing.
+        let v = r.merge(&command, &work);
+        assert!(v.passed, "{v:?}");
+        let runs = std::fs::read_to_string(runs).unwrap();
+        let each: Vec<bool> = runs
+            .split_terminator("-\n")
+            .map(|x| x.contains("theirs"))
+            .collect();
+        assert_eq!(each, [false, true]);
+        r.git(&["merge-base", "--is-ancestor", &theirs, "next"]);
+        r.git(&["merge-base", "--is-ancestor", &work, "next"]);
+        // One that is moved every time is given up on.
+        let endless = format!(
+            "git -C {} update-ref refs/heads/next $(git commit-tree -p next -m y next^{{tree}})",
+            r.dir().display()
+        );
+        r.git(&["config", "user.name", "t"]);
+        r.git(&["config", "user.email", "t@example.invalid"]);
+        let v = r.merge(&endless, &r.aside(&base, "h", ""));
+        assert!(!v.passed && v.how.contains("kept changing"), "{v:?}");
+    }
+
+    #[test]
+    fn a_merge_whose_checkout_is_gone_is_not_made_in_the_repository_around_it() {
+        let r = Repo::new("gone");
+        let base = r.commit("f", "x");
+        let sha = r.aside(&base, "g", "");
+        let dir = r.dir().join("wt/tree");
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = Job {
+            ticket: 1,
+            key: "m1".to_string(),
+            sha,
+            by: String::new(),
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        assert!(merge(&dir, "next", &job, until, &Default::default()).is_err());
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), base);
+    }
+
+    #[test]
+    fn a_branch_from_before_is_used_and_what_is_new_on_it_is_said() {
+        let r = Repo::new("before");
+        let base = r.commit("f", "x");
+        prepare(&r.dir(), "next").unwrap();
+        assert_eq!(prepare(&r.dir(), "next"), Ok(None));
+        assert!(r.merge("true", &r.aside(&base, "g", "")).passed);
+        let note = prepare(&r.dir(), "next").unwrap().unwrap();
+        assert!(note.contains("2 commit(s)"), "{note}");
     }
 
     #[test]

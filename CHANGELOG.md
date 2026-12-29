@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a fresh checkout, and it passed. Until then it reads `CHECKING`; a failure
   reads `CHECK-FAILED` and goes to the agent and its lead. Only the fleet file
   sets the command. `done_check_min` limits how long it may take.
+- **Merging what passed (off by default).** `"merge_into": "next"` beside a
+  `done_check`: atrium merges each finished item into that branch itself, at no
+  cost in tokens. The check runs on the item together with all that landed before
+  it, and the branch moves only if that passes; a conflict or a failure goes back
+  to the agent. Your own folder and branch are never touched.
 - **Task records (off by default).** `"record": true` in a fleet writes a line each
   time an agent finishes a board item: its model, cost, time, what kind of work it
   was, and whether it passed. `atrium records` shows them by kind and model;

@@ -73,7 +73,7 @@ pub fn resolve(repo: &Path, given: &str) -> Result<String, String> {
 
 /// What the loop and the thread share.
 #[derive(Default)]
-struct Shared {
+pub(super) struct Shared {
     stop: AtomicBool,
     /// The process group running now, or 0.
     pid: AtomicU32,
@@ -171,9 +171,157 @@ fn run(check: &Check, job: &Job, cwd: &Path, shared: &Shared) -> Verdict {
             .and_then(name)
             .unwrap_or_else(|| "tree".into()),
     );
-    let verdict = checked(check, job, cwd, &dir, &ask("--show-prefix"), shared);
-    clear(cwd, &home);
-    verdict
+    let prefix = ask("--show-prefix");
+    // Again when the branch it merges into was moved by somebody else meanwhile.
+    for _ in 0..3 {
+        let verdict = checked(check, job, cwd, &dir, &prefix, shared);
+        clear(cwd, &home);
+        if let Some(v) = verdict {
+            return v;
+        }
+    }
+    let into = check.merge_into.as_deref().unwrap_or_default();
+    broken(format!("{into} kept changing while this was checked"))
+}
+
+/// What a `git` command that has to succeed prints.
+fn said(cmd: &mut Command) -> Result<String, String> {
+    let out = cmd.stdin(Stdio::null()).output();
+    let out = out.map_err(|e| format!("could not run git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(last_lines(&out.stderr))
+    }
+}
+
+fn tip_of(repo: &Path, branch: &str) -> Result<String, String> {
+    let name = format!("refs/heads/{branch}^{{commit}}");
+    said(
+        git(repo)
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(name),
+    )
+    .map_err(|_| format!("there is no branch {branch} to merge into"))
+}
+
+/// A branch somebody has checked out is not moved: their files would stay
+/// behind, and their next commit would undo what landed.
+fn free(repo: &Path, branch: &str) -> Result<(), String> {
+    let list = said(git(repo).args(["worktree", "list", "--porcelain"]))?;
+    let mut at = "";
+    for line in list.lines() {
+        if let Some(dir) = line.strip_prefix("worktree ") {
+            at = dir;
+        } else if line.strip_prefix("branch refs/heads/") == Some(branch) {
+            return Err(format!(
+                "{branch} is checked out in {}, and atrium does not change a branch somebody \
+                 works on: switch that folder to another one",
+                crate::fleet::sanitize(at)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Have the branch of `merge_into` there before the fleet starts: made off `HEAD`
+/// when there is none. What the human should know of one there was, or why it
+/// will not do.
+pub fn prepare(repo: &Path, branch: &str) -> Result<Option<String>, String> {
+    said(
+        git(repo)
+            .arg("check-ref-format")
+            .arg(format!("refs/heads/{branch}")),
+    )
+    .map_err(|_| format!("{branch:?} cannot be the name of a branch"))?;
+    free(repo, branch)?;
+    if tip_of(repo, branch).is_err() {
+        said(git(repo).args(["branch", "--no-track", branch, "HEAD"]))?;
+        return Ok(None);
+    }
+    let range = format!("HEAD..refs/heads/{branch}");
+    let ahead = said(git(repo).args(["rev-list", "--count"]).arg(range))?;
+    Ok((ahead != "0").then(|| {
+        format!(
+            "{branch} already has {ahead} commit(s) that are not in what you have checked out: the \
+             agents start without them"
+        )
+    }))
+}
+
+/// Merge the job's commit into what is checked out at `dir`: the merge, or how it
+/// went wrong.
+pub(super) fn merge(
+    dir: &Path,
+    into: &str,
+    job: &Job,
+    until: Instant,
+    with: &Shared,
+) -> Result<String, Verdict> {
+    // In that checkout or nowhere: were it gone, git would go up to the
+    // repository it may be inside of, and merge there.
+    let here = || {
+        let mut c = git(dir);
+        c.env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap_or(dir));
+        c
+    };
+    let mut m = here();
+    // Who has told git no name can still have a merge.
+    let named = std::env::var_os("GIT_COMMITTER_EMAIL").is_some()
+        || said(here().args(["config", "user.email"])).is_ok();
+    if !named {
+        m.args([
+            "-c",
+            "user.name=atrium",
+            "-c",
+            "user.email=atrium@localhost",
+        ]);
+    }
+    let short: String = job.sha.chars().take(12).collect();
+    let item = crate::fleet::sanitize(&job.key);
+    m.args([
+        "merge",
+        "--no-ff",
+        "--no-edit",
+        "--no-gpg-sign",
+        "--quiet",
+        "-m",
+    ]);
+    m.arg(format!("Merge {item} ({short})")).arg(&job.sha);
+    match exec(&mut m, until, with) {
+        Ended::Exit(Some(0), _) => said(here().args(["rev-parse", "HEAD"])).map_err(broken),
+        Ended::Exit(_, last) => {
+            let files = said(here().args(["diff", "--name-only", "--diff-filter=U"]));
+            Err(match files {
+                Ok(files) if !files.is_empty() => Verdict {
+                    last: last_lines(files.as_bytes()),
+                    ..broken(format!("conflicts with {into}"))
+                },
+                _ => Verdict {
+                    last,
+                    ..broken(format!("could not be merged into {into}"))
+                },
+            })
+        }
+        Ended::TimedOut(last) => Err(Verdict {
+            last,
+            ..broken(format!("could not be merged into {into} in time"))
+        }),
+        Ended::Stopped => Err(broken("stopped".to_string())),
+        Ended::Not(e) => Err(broken(format!("could not run git: {e}"))),
+    }
+}
+
+/// Move `branch` from `tip` to `merged`; `false` when it is not at `tip` any more.
+fn land(repo: &Path, branch: &str, tip: &str, merged: &str) -> Result<bool, String> {
+    free(repo, branch)?;
+    let name = format!("refs/heads/{branch}");
+    let moved = said(git(repo).args(["update-ref", "-m", "atrium: merged", &name, merged, tip]));
+    match moved {
+        Ok(_) => Ok(true),
+        Err(_) if tip_of(repo, branch)? != tip => Ok(false),
+        Err(why) => Err(format!("could not move {branch}: {why}")),
+    }
 }
 
 fn checked(
@@ -183,26 +331,41 @@ fn checked(
     dir: &Path,
     prefix: &Option<String>,
     shared: &Shared,
-) -> Verdict {
+) -> Option<Verdict> {
     let started = Instant::now();
     let limit = Duration::from_secs(check.minutes * 60);
+    let into = match &check.merge_into {
+        Some(b) => match free(cwd, b).and_then(|()| tip_of(cwd, b)) {
+            Ok(tip) => Some((b.as_str(), tip)),
+            Err(why) => return Some(broken(why)),
+        },
+        None => None,
+    };
     if let Err(e) = std::fs::create_dir_all(dir.parent().unwrap_or(dir)) {
-        return broken(format!("could not make a checkout: {e}"));
+        return Some(broken(format!("could not make a checkout: {e}")));
     }
     let mut add = git(cwd);
     add.args(["worktree", "add", "--force", "--detach", "--quiet"]);
-    add.arg(dir).arg(&job.sha);
+    add.arg(dir);
+    add.arg(into.as_ref().map_or(&job.sha, |(_, tip)| tip));
     match exec(&mut add, started + limit, shared) {
         Ended::Exit(Some(0), _) => {}
         Ended::Exit(_, last) | Ended::TimedOut(last) => {
-            return Verdict {
+            return Some(Verdict {
                 last,
                 ..broken("could not check the commit out".to_string())
-            }
+            })
         }
-        Ended::Stopped => return broken("stopped".to_string()),
-        Ended::Not(e) => return broken(format!("could not run git: {e}")),
+        Ended::Stopped => return Some(broken("stopped".to_string())),
+        Ended::Not(e) => return Some(broken(format!("could not run git: {e}"))),
     }
+    let landing = match into {
+        Some((b, tip)) => match merge(dir, b, job, started + limit, shared) {
+            Ok(merged) => Some((b, tip, merged)),
+            Err(v) => return Some(v),
+        },
+        None => None,
+    };
     let at = dir.join(prefix.as_deref().unwrap_or(""));
     // A cargo path dependency on a repository beside this one is found beside
     // the checkout too, as for an agent's worktree.
@@ -239,10 +402,22 @@ fn checked(
     }
     let ended = exec(&mut cmd, started + limit, shared);
     let took = started.elapsed().as_secs();
-    match ended {
+    let mut how = format!("in {took}s");
+    if let (Ended::Exit(Some(0), _), Some((b, tip, merged))) = (&ended, landing) {
+        // Taken back, or given another commit, while it ran.
+        if shared.stop.load(Ordering::SeqCst) {
+            return Some(broken("stopped".to_string()));
+        }
+        match land(cwd, b, &tip, &merged) {
+            Ok(true) => how.push_str(&format!("{}{}", super::landed_text(b), &merged[..12])),
+            Ok(false) => return None,
+            Err(why) => return Some(broken(why)),
+        }
+    }
+    Some(match ended {
         Ended::Exit(Some(0), last) => Verdict {
             passed: true,
-            how: format!("in {took}s"),
+            how,
             last,
         },
         Ended::Exit(code, last) => Verdict {
@@ -260,7 +435,7 @@ fn checked(
         },
         Ended::Stopped => broken("stopped".to_string()),
         Ended::Not(e) => broken(format!("could not run it: {e}")),
-    }
+    })
 }
 
 enum Ended {

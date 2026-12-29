@@ -679,3 +679,58 @@ fn an_operator_answers_an_agents_prompt_in_a_headless_fleet() {
     let keys = std::fs::read_to_string(lab.dir.join("keys")).unwrap();
     assert_eq!(keys, "12");
 }
+
+/// `merge_into`: an agent's finished commit is on the branch, checked together
+/// with what was there, and the folder the human works in is as it was.
+#[cfg(unix)]
+#[test]
+fn finished_work_lands_on_the_branch_a_fleet_merges_into() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = Lab::new("merge", "");
+    let dir = lab.dir.clone();
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&dir).args(who).args(args);
+        let out = git.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
+    };
+    // In a worktree of its own it adds a file, says so, and stays until it landed.
+    let agent = lab.dir.join("claude");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\ncase \"$*\" in *--version* | *--help*) exit ;; esac\n\
+         echo x > work\ngit add work\n\
+         git -c user.name=t -c user.email=t@example.invalid commit -qm work\n\
+         \"$ATRIUM_TEST_EXE\" ctl board set m1 status=DONE commit=$(git rev-parse HEAD)\n\
+         until \"$ATRIUM_TEST_EXE\" ctl board get m1 | grep -q 'merged into team/next'; do\n\
+         sleep 0.2\ndone\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        lab.dir.join("atrium.fleet.json"),
+        format!(
+            r#"{{"fleets":{{"test":{{"allow_ctl":true,"worktree_base":"wt",
+                "done_check":"test -e work && test -e base","merge_into":"team/next",
+                "agents":[{{"name":"dev","worktree":"dev","cmd":[{agent:?}]}}]}}}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(lab.dir.join("base"), "").unwrap();
+    assert!(git(&["init", "-q"]).0 && git(&["add", "base"]).0);
+    assert!(git(&["commit", "-qm", "base"]).0);
+    let was = git(&["rev-parse", "HEAD"]);
+    let mut cmd = lab.command(&["fleet", "up", "test", "--headless"]);
+    cmd.env("ATRIUM_TEST_EXE", env!("CARGO_BIN_EXE_atrium"));
+    lab.start(cmd);
+    assert_eq!(lab.wait_exit(40), 0, "stderr: {}", lab.stderr());
+    let subject = git(&["show", "-s", "--format=%s", "team/next"]).1;
+    assert!(subject.starts_with("Merge m1 ("), "{subject}");
+    assert!(git(&["cat-file", "-e", "team/next:work"]).0);
+    assert_eq!(git(&["rev-parse", "HEAD"]), was);
+    assert!(!lab.dir.join("work").exists());
+}

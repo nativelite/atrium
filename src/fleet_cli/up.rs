@@ -526,6 +526,19 @@ fn approve(launch: &FleetLaunch) -> Result<Option<Teardown>, String> {
     // first to clear records orphaned by a prior crashed run. The plan + base ref
     // are kept for teardown after the run loop exits.
     let mut teardown: Option<Teardown> = None;
+    let merge_into = fleet.merge_into.as_deref();
+    let board = launch.allow_ctl && atrium::worktree::is_git_repo(&launch.cwd);
+    if let Some(branch) = merge_into.filter(|_| board) {
+        let bad = |why: String| format!("atrium fleet: \"merge_into\": {}", fsan(&why));
+        if launch.wt_active && launch.wt_plans.iter().any(|p| p.branch == branch) {
+            return Err(bad(format!(
+                "{branch} is the branch of one of this fleet's worktrees: name another"
+            )));
+        }
+        if let Some(note) = atrium::proof::run::prepare(&launch.cwd, branch).map_err(bad)? {
+            eprintln!("atrium fleet: warning: {}", fsan(&note));
+        }
+    }
     if launch.wt_active {
         let cwd = &launch.cwd;
         let _ = atrium::worktree::prune(cwd);

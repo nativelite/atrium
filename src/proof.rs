@@ -6,6 +6,10 @@
 //! can set, change or skip it. It runs in a throwaway checkout of the commit
 //! ([`run`]), so work that was not committed cannot make it pass.
 //!
+//! With `merge_into`, what is checked is the commit merged into that branch, and
+//! the branch moves to the merge once it passed. Checks run one after the other,
+//! so each is on top of all that landed before it and the branch always passes.
+//!
 //! [`Proofs`] is the rule, with no clock, process or repository in it. What an
 //! item's result is stays on the board itself, in the `status` and `check`
 //! fields, which only atrium writes: that is what a recovered session goes by.
@@ -42,14 +46,26 @@ pub struct Check {
     pub minutes: u64,
     /// Where its checkouts go: the fleet's worktree base.
     pub base: String,
+    /// The branch what passes is merged into; `None`: nothing is merged.
+    pub merge_into: Option<String>,
 }
 
 impl Check {
     /// Its terms, for the launch banner and the recovery notice.
     pub fn describe(&self) -> String {
+        let (on, then) = match &self.merge_into {
+            Some(b) => {
+                let b = crate::fleet::sanitize(b);
+                (
+                    format!(" merged into {b}"),
+                    format!(", which then lands on {b}"),
+                )
+            }
+            None => Default::default(),
+        };
         format!(
-            "a board item is DONE only once this passes on its commit (at most {} min; it runs \
-             as you, outside the agents' permissions): {}",
+            "a board item is DONE only once this passes on its commit{on} (at most {} min; it runs \
+             as you, outside the agents' permissions){then}: {}",
             self.minutes,
             crate::fleet::sanitize(&self.command)
         )
@@ -64,6 +80,10 @@ impl Check {
                 Value::Number(Number::Int(self.minutes as i64)),
             ),
             ("base".to_string(), s(&self.base)),
+            (
+                "merge_into".to_string(),
+                self.merge_into.as_deref().map_or(Value::Null, s),
+            ),
         ])
     }
 
@@ -78,8 +98,27 @@ impl Check {
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|n| MINUTES.contains(n))?,
             base: s("base")?,
+            merge_into: match v.get("merge_into") {
+                None | Some(Value::Null) => None,
+                Some(b) => Some(b.as_str().filter(|b| branch_name(b))?.to_string()),
+            },
         })
     }
+}
+
+/// Can this be a branch to merge into? Git has the last word, at launch.
+pub fn branch_name(s: &str) -> bool {
+    let bad = |c: char| c.is_control() || c.is_whitespace();
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.starts_with("refs/")
+        && s != "HEAD"
+        && !s.contains(bad)
+}
+
+/// How a pass that landed goes on: `in 12s; merged into next as 0123456789ab`.
+fn landed_text(branch: &str) -> String {
+    format!("; merged into {branch} as ")
 }
 
 /// Does a status claim the work is finished? The words the board shows as done.
@@ -103,9 +142,9 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub passed: bool,
-    /// `in 12s`, `exit 1 after 4s`, `took longer than 30 min`.
+    /// `in 12s`, `exit 1 after 4s`, `took longer than 30 min`, `conflicts with next`.
     pub how: String,
-    /// The end of its output.
+    /// The end of its output; for a conflict, the files.
     pub last: String,
 }
 
@@ -119,6 +158,8 @@ impl Verdict {
             "TimedOut"
         } else if self.how.starts_with("exit ") || self.how.starts_with("killed ") {
             "CheckFailed"
+        } else if self.how.starts_with("conflicts ") {
+            "MergeConflict"
         } else {
             "CheckNotRun"
         }
@@ -296,7 +337,10 @@ impl Proofs {
                 continue;
             }
             let said = of(Some(e), FIELD);
-            if status == DONE && commit.len() >= 40 && said.starts_with(&passed_text(commit, "")) {
+            let into = self.check.as_ref().and_then(|c| c.merge_into.as_deref());
+            let landed = into.map_or(true, |b| said.contains(&landed_text(b)));
+            let passed = commit.len() >= 40 && said.starts_with(&passed_text(commit, ""));
+            if status == DONE && passed && landed {
                 self.passed
                     .insert(((*key).clone(), commit.to_string()), said.to_string());
                 continue;

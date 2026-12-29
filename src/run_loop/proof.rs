@@ -58,7 +58,12 @@ impl RunState<'_> {
             if let Some((job, fields)) = self.mods.proof.settle(ticket, &verdict) {
                 self.board.set(&job.key, &fields, Some("atrium"), now);
                 let records = &mut self.mods.records;
-                records.verdict(&job.key, verdict.kind(), &verdict.how, "atrium", now);
+                // Not the branch: records hold no names of the project's.
+                let how = match verdict.kind() {
+                    "MergeConflict" => "",
+                    _ => verdict.how.split(';').next().unwrap_or_default(),
+                };
+                records.verdict(&job.key, verdict.kind(), how, "atrium", now);
                 self.proof_say(&job, &verdict);
             }
         }
@@ -90,27 +95,46 @@ impl RunState<'_> {
             }
         };
         let sha: String = job.sha.chars().take(12).collect();
+        let into = self.mods.proof.check().and_then(|c| c.merge_into.clone());
+        // Nothing the agent did, and nothing it can put right.
+        let not_run = v.kind() == "CheckNotRun";
         let (msg, to) = if v.passed {
             // The owner has nothing to do about it; whoever waits for it has.
             let msg = format!("{} is DONE: the check passed on {sha} {}", job.key, v.how);
             (msg, lead.or(owner))
         } else {
-            let msg = format!(
-                "{} is not done: the check failed on {sha} ({}). Fix it, commit, and set \
-                 status=DONE with the new commit",
-                job.key, v.how
-            );
+            let (key, how) = (&job.key, &v.how);
+            let again = "commit, and set status=DONE with the new commit";
+            let msg = match (&into, v.kind()) {
+                (_, "CheckNotRun") => format!(
+                    "{key} is not done: its check could not be made ({how}). Once that is put \
+                     right, set status=DONE again"
+                ),
+                (Some(b), "MergeConflict") => format!(
+                    "{key} is not done: {sha} {how}. Merge {b} into your branch (git merge {b}), \
+                     settle the conflicts, {again}"
+                ),
+                (Some(b), _) => format!(
+                    "{key} is not done: the check failed on {sha} merged into {b} ({how}). Merge \
+                     {b} into your branch (git merge {b}), fix it there, {again}"
+                ),
+                (None, _) => {
+                    format!("{key} is not done: the check failed on {sha} ({how}). Fix it, {again}")
+                }
+            };
             let to: Vec<String> = owner.into_iter().chain(lead).collect();
             (msg, (!to.is_empty()).then(|| to.join(",")))
         };
         let short = match v.passed {
             true => format!("{} is DONE: its check passed", job.key),
+            false if not_run => format!("{} is not done: {}", job.key, v.how),
             false => format!("{} is not done: its check failed ({})", job.key, v.how),
         };
         self.flash = Some((short, Instant::now()));
         let kind = match (v.passed, &to) {
             // Nobody here to act on it: the human's.
             (false, None) => atrium::bus::Kind::DecisionNeeded,
+            _ if not_run => atrium::bus::Kind::DecisionNeeded,
             _ => atrium::bus::Kind::Fyi,
         };
         let mut fields = vec![
@@ -119,7 +143,11 @@ impl RunState<'_> {
             ("msg".to_string(), msg),
         ];
         if !v.passed && !v.last.is_empty() {
-            fields.push(("detail".to_string(), format!("last lines: {}", v.last)));
+            let what = match v.kind() {
+                "MergeConflict" => "in",
+                _ => "last lines",
+            };
+            fields.push(("detail".to_string(), format!("{what}: {}", v.last)));
         }
         fields.extend(to.map(|to| ("to".to_string(), to)));
         let detail = format!("sha={sha} {}", v.how);

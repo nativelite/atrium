@@ -192,6 +192,7 @@ fn a_board_item_is_not_done_on_an_agents_word_and_is_kept_while_checked() {
         command: "true".to_string(),
         minutes: 1,
         base: String::new(),
+        merge_into: None,
     }));
     for bad in [
         r#""status":"DONE""#,

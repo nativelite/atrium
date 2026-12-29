@@ -787,6 +787,21 @@ fn done_check_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
         let err = with(&format!("{bad},")).unwrap_err();
         assert!(err.contains("done_check"), "{bad}: {err}");
     }
+    assert_eq!(c.merge_into, None);
+    let c = check(r#""done_check": "t", "merge_into": "team/next","#).unwrap();
+    assert_eq!(c.merge_into.as_deref(), Some("team/next"));
+    for bad in [
+        r#""merge_into": "next""#,
+        r#""done_check": "t", "merge_into": true"#,
+        r#""done_check": "t", "merge_into": """#,
+        r#""done_check": "t", "merge_into": "-f""#,
+        r#""done_check": "t", "merge_into": "a b""#,
+        r#""done_check": "t", "merge_into": "HEAD""#,
+        r#""done_check": "t", "merge_into": "refs/heads/x""#,
+    ] {
+        let err = with(&format!("{bad},")).unwrap_err();
+        assert!(err.contains("merge_into"), "{bad}: {err}");
+    }
 }
 
 #[test]
