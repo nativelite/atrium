@@ -241,3 +241,88 @@ impl RunState<'_> {
         self.post(kind, "stuck", &fields, &detail);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pane (a real, idle shell in its own window) named `role`, under
+    /// `parent`.
+    fn pane(windows: &mut Vec<Window>, role: &str, parent: Option<AgentId>) -> AgentId {
+        let command = [if cfg!(windows) { "cmd" } else { "sh" }.to_string()];
+        let mut flash = None;
+        let mut w = spawn_window(
+            PaneSpec {
+                command: &command,
+                id: 0,
+                identity: None,
+                cwd: None,
+                mode: atrium::ctl::TrustMode::Off,
+                extra_env: &[],
+                extra_norms: None,
+                deny: &[],
+                codex: None,
+            },
+            24,
+            80,
+            &mut flash,
+        )
+        .expect("a shell to host the pane");
+        let p = &mut w.panes[0];
+        p.role = Some(role.to_string());
+        p.parent = parent;
+        let id = p.agent_id;
+        windows.push(w);
+        id
+    }
+
+    fn exit(windows: &mut [Window], id: AgentId) {
+        pane_by_agent_mut(windows, id).expect("a pane").exited = true;
+    }
+
+    fn set_parent(windows: &mut [Window], id: AgentId, parent: AgentId) {
+        pane_by_agent_mut(windows, id).expect("a pane").parent = Some(parent);
+    }
+
+    #[test]
+    fn direction_comes_from_the_nearest_live_spawner_then_the_lead_then_the_human() {
+        let mut w = Vec::new();
+        let lead = pane(&mut w, "lead", None);
+        let dev = pane(&mut w, "dev", None);
+        let mid = pane(&mut w, "mid", Some(dev));
+        let leaf = pane(&mut w, "leaf", Some(mid));
+        let label = |w: &[Window], id| lead_of(w, id);
+        // Its own spawner, while that is live.
+        assert_eq!(label(&w, leaf).as_deref(), Some("mid"));
+        assert_eq!(label(&w, mid).as_deref(), Some("dev"));
+        // A fleet's own agent has no spawner: the pane named `lead`.
+        assert_eq!(label(&w, dev).as_deref(), Some("lead"));
+        // The lead is not its own lead: the human is.
+        assert_eq!(label(&w, lead), None);
+        // A spawner that exited is passed over for the one above it.
+        exit(&mut w, mid);
+        assert_eq!(label(&w, leaf).as_deref(), Some("dev"));
+        // All of them gone: the lead.
+        exit(&mut w, dev);
+        assert_eq!(label(&w, leaf).as_deref(), Some("lead"));
+        // And with no lead left, the human.
+        exit(&mut w, lead);
+        assert_eq!(label(&w, leaf), None);
+    }
+
+    #[test]
+    fn a_parent_chain_that_loops_is_walked_a_bounded_way_and_ends_at_the_lead() {
+        let mut w = Vec::new();
+        let lead = pane(&mut w, "lead", None);
+        let a = pane(&mut w, "a", None);
+        let b = pane(&mut w, "b", Some(a));
+        set_parent(&mut w, a, b);
+        exit(&mut w, a);
+        exit(&mut w, b);
+        let c = pane(&mut w, "c", Some(b));
+        assert_eq!(lead_of(&w, c).as_deref(), Some("lead"));
+        // A pane whose parent is itself, and the lead's own loop.
+        set_parent(&mut w, lead, lead);
+        assert_eq!(lead_of(&w, lead), None);
+    }
+}

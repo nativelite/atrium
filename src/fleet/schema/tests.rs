@@ -775,7 +775,11 @@ fn done_check_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
     assert_eq!((c.command.as_str(), c.minutes), ("make test", 30));
     assert!(c.base.ends_with(".atrium-worktrees"), "{}", c.base);
     let c = check(r#""done_check": "t", "done_check_min": 5, "worktree_base": "/wt","#).unwrap();
-    assert_eq!((c.minutes, c.base.as_str()), (5, "/wt"));
+    // A path, not a string: Windows spells it `\wt`.
+    assert_eq!(
+        (c.minutes, std::path::Path::new(&c.base)),
+        (5, std::path::Path::new("/wt"))
+    );
     for bad in [
         r#""done_check": """#,
         r#""done_check": ["t"]"#,
