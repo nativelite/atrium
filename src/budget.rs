@@ -29,6 +29,9 @@ struct Seen {
     read: Option<f64>,
     /// Charged from the transcript since the mod last reported.
     ahead: f64,
+    /// When the engine's count behind `reported` began, as its mod said
+    /// (`report since=`). `None`: never said.
+    since: Option<u64>,
 }
 
 /// What an agent spent: itself, and the agents it started.
@@ -210,6 +213,9 @@ impl Book {
                                 num(s.reported),
                                 opt(s.read),
                                 num(s.ahead),
+                                s.since
+                                    .and_then(|t| i64::try_from(t).ok())
+                                    .map_or(Value::Null, |t| Value::Number(Number::Int(t))),
                             ])
                         })
                         .collect(),
@@ -261,13 +267,21 @@ impl Book {
             book.spent.insert(name, Spent { own, under });
         }
         for (id, r) in rows(v.get("sessions")?)? {
-            let [reported, read, ahead] = r else {
-                return None;
+            // A row without `since` is from before it was kept.
+            let (reported, read, ahead, since) = match r {
+                [reported, read, ahead] => (reported, read, ahead, None),
+                [reported, read, ahead, Value::Null] => (reported, read, ahead, None),
+                [reported, read, ahead, since] => {
+                    let t = since.as_i64().and_then(|t| u64::try_from(t).ok())?;
+                    (reported, read, ahead, Some(t))
+                }
+                _ => return None,
             };
             let seen = Seen {
                 reported: amount(reported)?,
                 read: opt(read)?,
                 ahead: amount(ahead)?,
+                since,
             };
             book.sessions.insert(id, seen);
         }
@@ -286,18 +300,38 @@ impl Budget {
     /// The pane's mod reported its session's total. `chain` is the pane's name
     /// and then its parent's, up to the root.
     ///
-    /// The total grows within one process. A new process under the same pane or
-    /// session may carry it on or start from nothing: a total below the last one
-    /// is a new count, charged whole.
-    pub fn reported(&mut self, pane: usize, session: Option<&str>, chain: &[String], total: f64) {
+    /// The total grows within one process: a total below the last one is a new
+    /// count, charged whole. A new process under the same pane or session may
+    /// carry it on or start from nothing, and its first total settles which by
+    /// `since`, when the engine's count began (`report since=`): the same as
+    /// the session's last for a count carried on, another for one that started
+    /// over, charged whole. Without it, a first total above the last is taken
+    /// as carried on, and a resumed session that started over and already
+    /// spent past its old total is charged too little.
+    pub fn reported(
+        &mut self,
+        pane: usize,
+        session: Option<&str>,
+        chain: &[String],
+        total: f64,
+        since: Option<u64>,
+    ) {
         if !self.book.on() || !total.is_finite() || total < 0.0 {
             return;
         }
         let key = session.map_or_else(|| format!("pane {pane}"), str::to_string);
         let seen = self.book.sessions.entry(key).or_default();
-        let last = self.panes.get(&pane).copied().unwrap_or(seen.reported);
+        let this_process = self.panes.get(&pane).copied();
+        let last = this_process.unwrap_or(seen.reported);
+        // Only a new process's first total is in doubt: within one, the total
+        // grows and a drop is a new count.
+        let started_over = this_process.is_none()
+            && matches!((since, seen.since), (Some(now), Some(was)) if now != was);
+        if since.is_some() {
+            seen.since = since;
+        }
         let mut usd = total - last;
-        if usd < 0.0 {
+        if usd < 0.0 || started_over {
             usd = total;
             seen.ahead = 0.0;
         }
@@ -540,7 +574,7 @@ mod tests {
     #[test]
     fn with_no_limit_nothing_is_counted_said_or_refused() {
         let mut b = Budget::default();
-        b.reported(1, Some("s"), &chain(&["a"]), 900.0);
+        b.reported(1, Some("s"), &chain(&["a"]), 900.0, None);
         assert!(!b.read(1, "s", &chain(&["a"]), None));
         assert!(b.notices().is_empty());
         assert_eq!(b.reached(&chain(&["a"])), None);
@@ -553,25 +587,25 @@ mod tests {
     fn a_respawn_or_a_resume_never_starts_the_count_again() {
         let mut b = of(100.0);
         let c = chain(&["a"]);
-        b.reported(1, Some("s"), &c, 2.0);
-        b.reported(1, Some("s"), &c, 5.0);
+        b.reported(1, Some("s"), &c, 2.0, None);
+        b.reported(1, Some("s"), &c, 5.0, None);
         assert_eq!(b.book.total, 5.0);
         // A fresh session in the same pane.
         b.forget(1);
-        b.reported(1, Some("t"), &c, 1.0);
+        b.reported(1, Some("t"), &c, 1.0, None);
         assert_eq!(b.book.total, 6.0);
         // The first session again, its total carried on, then from nothing.
         b.forget(1);
-        b.reported(1, Some("s"), &c, 5.5);
+        b.reported(1, Some("s"), &c, 5.5, None);
         assert_eq!(b.book.total, 6.5);
         b.forget(1);
-        b.reported(1, Some("s"), &c, 0.25);
+        b.reported(1, Some("s"), &c, 0.25, None);
         assert_eq!(b.book.total, 6.75);
         // `/clear` changes the session, not the process: its total carries on.
-        b.reported(1, Some("u"), &c, 0.5);
+        b.reported(1, Some("u"), &c, 0.5, None);
         assert_eq!(b.book.total, 7.0);
         for bad in [f64::NAN, f64::INFINITY, -1.0] {
-            b.reported(1, Some("u"), &c, bad);
+            b.reported(1, Some("u"), &c, bad, None);
         }
         assert_eq!(b.book.total, 7.0);
     }
@@ -585,31 +619,31 @@ mod tests {
         b.read(1, "s", &c, Some(4.0));
         assert_eq!(b.book.total, 4.0);
         // Its mod says hello late: the same dollars.
-        b.reported(1, Some("s"), &c, 4.5);
+        b.reported(1, Some("s"), &c, 4.5, None);
         assert_eq!(b.book.total, 4.5);
         // A mod that counted first and was then set aside.
-        b.reported(2, Some("t"), &c, 10.0);
+        b.reported(2, Some("t"), &c, 10.0, None);
         b.read(2, "t", &c, Some(10.2));
         b.read(2, "t", &c, Some(11.2));
         assert_eq!(b.book.total, 15.5);
         // And came back.
-        b.reported(2, Some("t"), &c, 12.0);
+        b.reported(2, Some("t"), &c, 12.0, None);
         assert_eq!(b.book.total, 16.5);
         // A turn of many hours counts as it goes, and what the mod says at its
         // end is what stays, however the two differ.
         let mut long = of(100.0);
-        long.reported(1, Some("s"), &c, 0.0);
+        long.reported(1, Some("s"), &c, 0.0, None);
         long.read(1, "s", &c, Some(1.0));
-        long.reported(1, Some("s"), &c, 0.0);
+        long.reported(1, Some("s"), &c, 0.0, None);
         long.read(1, "s", &c, Some(6.0));
         assert_eq!(long.book.total, 5.0);
-        long.reported(1, Some("s"), &c, 6.5);
+        long.reported(1, Some("s"), &c, 6.5, None);
         assert_eq!(long.book.total, 6.5);
         long.read(1, "s", &c, Some(6.2));
         assert_eq!(long.book.total, 6.5);
         long.read(1, "s", &c, Some(8.2));
         assert_eq!(long.book.total, 8.5);
-        long.reported(1, Some("s"), &c, 9.0);
+        long.reported(1, Some("s"), &c, 9.0, None);
         assert_eq!(long.book.total, 9.0);
         // One that cannot be priced is said once, and marked on the bar.
         assert!(!b.read(3, "x", &c, None));
@@ -625,9 +659,9 @@ mod tests {
             agents: [("lead".to_string(), 10.0)].into(),
             ..Book::default()
         });
-        b.reported(1, None, &chain(&["lead"]), 4.0);
-        b.reported(2, None, &chain(&["w", "lead"]), 6.0);
-        b.reported(3, None, &chain(&["other"]), 99.0);
+        b.reported(1, None, &chain(&["lead"]), 4.0, None);
+        b.reported(2, None, &chain(&["w", "lead"]), 6.0, None);
+        b.reported(3, None, &chain(&["other"]), 99.0, None);
         let why = b.reached(&chain(&["w", "lead"])).unwrap();
         assert_eq!(why, "lead has spent $10 of its $10 budget");
         assert_eq!(b.reached(&chain(&["other"])), None);
@@ -639,7 +673,7 @@ mod tests {
         let mut b = of(10.0);
         let c = chain(&["a"]);
         let at = |b: &mut Budget, usd: f64| {
-            b.reported(1, None, &c, usd);
+            b.reported(1, None, &c, usd, None);
             b.notices().iter().map(|n| n.level).collect::<Vec<_>>()
         };
         assert_eq!(at(&mut b, 7.9), []);
@@ -661,7 +695,7 @@ mod tests {
     fn a_pause_comes_after_its_grace_and_ends_with_a_raise() {
         let mut b = of(1.0);
         let c = chain(&["a"]);
-        b.reported(1, None, &c, 2.0);
+        b.reported(1, None, &c, 2.0, None);
         assert!(!b.watch(1, &c, 0), "not asked to pause");
         b.book.stop_after_min = Some(5);
         assert!(b.watch(1, &c, 1_000));
@@ -699,14 +733,64 @@ mod tests {
         let mut b = of(10.0);
         b.book.agents.insert("a".to_string(), 2.5);
         b.book.stop_after_min = Some(5);
-        b.reported(1, Some("s"), &chain(&["a", "lead"]), 1.25);
+        b.reported(
+            1,
+            Some("s"),
+            &chain(&["a", "lead"]),
+            1.25,
+            Some(1_700_000_000_123),
+        );
         b.read(2, "t", &chain(&["b"]), Some(0.1));
         let text = b.book.to_json().to_string();
         let back = |t: &str| Book::from_json(&json::parse(t).unwrap());
         assert_eq!(back(&text), Some(b.book.clone()));
-        for (from, to) in [("2.5", "\"x\""), ("1.25", "-1"), ("\"total\"", "\"t\"")] {
+        assert_eq!(
+            back(&text).unwrap().sessions["s"].since,
+            Some(1_700_000_000_123)
+        );
+        for (from, to) in [
+            ("2.5", "\"x\""),
+            ("1.25", "-1"),
+            ("\"total\"", "\"t\""),
+            ("1700000000123", "-5"),
+        ] {
             assert!(text.contains(from), "{text}");
             assert_eq!(back(&text.replacen(from, to, 1)), None, "{from}");
         }
+        // A snapshot from before `since` was kept: three figures a session.
+        let old = text.replacen(",1700000000123]", "]", 1);
+        assert_ne!(old, text);
+        assert_eq!(back(&old).unwrap().sessions["s"].since, None);
+    }
+
+    #[test]
+    fn the_mod_says_whether_a_resumed_count_carried_on_or_started_over() {
+        let mut b = of(100.0);
+        let c = chain(&["a"]);
+        b.reported(1, Some("s"), &c, 2.0, Some(1_000));
+        b.reported(1, Some("s"), &c, 5.0, Some(1_000));
+        assert_eq!(b.book.total, 5.0);
+        // Resumed in a new process, its count carried on: only what is new.
+        b.forget(1);
+        b.reported(1, Some("s"), &c, 7.0, Some(1_000));
+        assert_eq!(b.book.total, 7.0);
+        // Resumed, its count started over and already past the old total:
+        // charged whole, where the guess would have charged 8 - 7.
+        b.forget(1);
+        b.reported(1, Some("s"), &c, 8.0, Some(2_000));
+        assert_eq!(b.book.total, 15.0);
+        b.reported(1, Some("s"), &c, 9.0, Some(2_000));
+        assert_eq!(b.book.total, 16.0);
+        // Within one process the total alone is trusted: a `since` that moves
+        // (`/clear`) under a total that grows is the same count.
+        b.reported(1, Some("s"), &c, 9.5, Some(3_000));
+        assert_eq!(b.book.total, 16.5);
+        // A mod that cannot say is judged as before.
+        b.forget(1);
+        b.reported(1, Some("s"), &c, 1.0, None);
+        assert_eq!(b.book.total, 17.5);
+        // A session first heard with `since` has nothing to compare it to.
+        b.reported(2, Some("t"), &c, 3.0, Some(5_000));
+        assert_eq!(b.book.total, 20.5);
     }
 }

@@ -586,6 +586,7 @@ fn report_builds_typed_numbers_and_parses() {
             "status=waiting-approval",
             "context=42",
             "cost=1.25",
+            "since=1700000000123",
             "turns=7",
             "answer=all",
             "done",
@@ -600,6 +601,7 @@ fn report_builds_typed_numbers_and_parses() {
             assert_eq!(r.status, Some(crate::modstate::ModStatus::WaitingApproval));
             assert_eq!(r.context_pct, Some(42));
             assert_eq!(r.cost_usd, Some(1.25));
+            assert_eq!(r.cost_since, Some(1_700_000_000_123));
             assert_eq!(r.turns, Some(7));
             assert_eq!(r.answer.as_deref(), Some("all done here"));
             assert_eq!(r.reason, None);
@@ -614,6 +616,10 @@ fn report_refuses_nonsense_on_both_sides() {
     assert!(build_request(&v(&["report", "context=101"]), None).is_err());
     assert!(build_request(&v(&["report", "cost=-1"]), None).is_err());
     assert!(build_request(&v(&["report", "turns=x"]), None).is_err());
+    assert!(build_request(&v(&["report", "cost=1", "since=-1"]), None).is_err());
+    assert!(build_request(&v(&["report", "cost=1", "since=soon"]), None).is_err());
+    let err = parse_request(r#"{"cmd":"report","status":"idle","since":5}"#).unwrap_err();
+    assert!(err.contains("goes with a cost"), "{err}");
     assert!(build_request(&v(&["report", "mood=great"]), None).is_err());
     let err = parse_request(r#"{"cmd":"report","status":"busy"}"#).unwrap_err();
     assert!(err.contains("busy"), "names the bad label: {err}");

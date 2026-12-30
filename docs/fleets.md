@@ -253,7 +253,9 @@ started without a limit too. In a headless session, `atrium attach` to it first.
 There is deliberately no `ctl` verb for it: an agent cannot raise its own limit.
 
 The count outlives the agents. A respawn, a closed pane or `atrium recover`
-continues it, and recovery restores the limit.
+continues it, and recovery restores the limit. An agent's conversation resumed
+in a new process is charged only what it spends from then on: its mod tells
+atrium whether Claude Code kept counting from the old total or started over.
 
 What the figure is, and is not:
 

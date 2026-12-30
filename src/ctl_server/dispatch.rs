@@ -1170,7 +1170,7 @@ fn report(r: ctl::ReportReq, caller: Option<AgentId>, cx: &mut CtlSession<'_>) -
         let chain = chain(cx.windows, me);
         cx.mods
             .budget
-            .reported(me.0, session.as_deref(), &chain, usd);
+            .reported(me.0, session.as_deref(), &chain, usd, r.cost_since);
     }
     // A reply to a queued question: accepted only from the pane it was put to.
     // A refusal is the reply, but the rest of the report — a status, a

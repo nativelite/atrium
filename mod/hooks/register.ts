@@ -109,6 +109,8 @@ type State = {
   helloRetry: { cancel: () => void } | undefined
   /** Set as the mod switches itself off with something left to tell: one last report may go. */
   farewell: boolean
+  /** The newest cost read that was started; an older one that lands later is dropped. */
+  costSeq: number
 }
 const state: State = {
   live: false,
@@ -135,6 +137,7 @@ const state: State = {
   captionAt: 0,
   helloRetry: undefined,
   farewell: false,
+  costSeq: 0,
 }
 
 /** This session's failures (health.ts): counted, reported, and what switches the mod off. */
@@ -349,6 +352,38 @@ function within<T>($: EngineInterface, work: Promise<T>, ms: number): Promise<T 
       },
     )
   })
+}
+
+/** The longest a cost waits on `$.session.usage()` before it is reported alone. */
+const USAGE_WAIT_MS = 2_000
+
+/**
+ * The session's cost, reported with the moment its count began
+ * (`$.session.usage().startedAt`: a resumed session's first launch, reset by
+ * `/clear`). Read as one pair, so atrium can tell a new process that carried
+ * the total on from one whose count started over (`Budget::reported`). The
+ * newest read wins: an older one that lands later is dropped, so the total
+ * atrium hears never steps back. An engine that cannot say sends the cost
+ * alone, which atrium judges as it always did.
+ */
+function costSince($: EngineInterface, reporter: Reporter, usd: number): void {
+  state.costSeq += 1
+  const ticket = state.costSeq
+  void (async () => {
+    let since: number | undefined
+    let total = usd
+    try {
+      const got = await within($, Promise.resolve().then(() => $.session.usage()), USAGE_WAIT_MS)
+      if (got !== LATE && Number.isFinite(got.startedAt) && got.startedAt >= 0) {
+        since = Math.floor(got.startedAt)
+        if (got.cost !== undefined && Number.isFinite(got.cost.usd) && got.cost.usd >= 0) total = got.cost.usd
+      }
+    } catch {
+      since = undefined
+    }
+    if (ticket !== state.costSeq || state.reporter !== reporter) return
+    reporter.push(since === undefined ? { cost: usd.toFixed(4) } : { cost: total.toFixed(4), since: String(since) })
+  })()
 }
 
 /** `work` within `ms`, or a rejection that says `what` timed out. */
@@ -1169,7 +1204,8 @@ export const register: Register = on => {
           fields.context = String(Math.max(0, Math.min(100, Math.round(e.context.percent))))
         }
         if (e.changed.includes('cost') && e.cost !== undefined) {
-          fields.cost = e.cost.usd.toFixed(4)
+          if (state.accepted.has('since')) costSince($, reporter, e.cost.usd)
+          else fields.cost = e.cost.usd.toFixed(4)
         }
         if (Object.keys(fields).length > 0) reporter.push(fields)
       })

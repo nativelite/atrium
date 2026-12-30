@@ -1014,6 +1014,18 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                         .ok_or_else(|| "cost must be a non-negative number".to_string())?,
                 ),
             };
+            let cost_since = match v.get("since") {
+                None => None,
+                Some(_) if cost_usd.is_none() => {
+                    return Err("since goes with a cost: report cost=<usd> since=<ms>".to_string())
+                }
+                Some(n) => Some(
+                    n.as_i64()
+                        .filter(|t| *t >= 0)
+                        .map(|t| t as u64)
+                        .ok_or_else(|| "since must be a whole number of ms".to_string())?,
+                ),
+            };
             let turns = match v.get("turns") {
                 None => None,
                 Some(n) => Some(
@@ -1123,6 +1135,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 reason,
                 context_pct,
                 cost_usd,
+                cost_since,
                 turns,
                 answer,
                 doing,

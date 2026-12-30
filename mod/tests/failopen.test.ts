@@ -66,10 +66,68 @@ test('a healthy mod says hello, reports, and leaves the tool call alone', async 
   const out = await $.tool.call({ tool: 'Bash', command: 'ls' })
   await clock.settle()
   expect(calls.slice(0, 2).map(c => c[0])).toEqual(['hello', 'whoami'])
-  expect(calls[0]).toContain('caps=status,answer,context,tools,guard')
+  expect(calls[0]).toContain('caps=status,answer,context,tools,guard,since')
   expect(ran).toEqual(['Bash'])
   expect(out).toEqual({ result: { ran: true } })
   expect(reported(calls)).toEqual({})
+})
+
+/** The `cost` and `since` tokens of every report that carried a cost. */
+function costs(calls: string[][]): string[][] {
+  return calls
+    .filter(c => c[0] === 'report' && c.some(t => t.startsWith('cost=')))
+    .map(c => c.slice(1).filter(t => t.startsWith('cost=') || t.startsWith('since=')))
+}
+
+const MEASURE = { context: { percent: 10 }, rateLimits: [], cost: { usd: 1.5 }, changed: ['cost'] }
+
+/** The engine beneath `session.measure`: it echoes what changed. */
+function measures(on: On): void {
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+}
+
+test('a cost goes with when its count began, so a resume can be told from a fresh start', async ($, on) => {
+  const clock = mock.clock(on)
+  const { calls } = atrium(on, verb => (verb === 'hello' ? { ...HELLO, accepted: [...HELLO.accepted, 'since'] } : verb === 'whoami' ? WHO : OK))
+  measures(on)
+  on('session.usage', () => ({ value: { startedAt: 1_700_000_000_123.4, context: { percent: 10 }, rateLimits: [], cost: { usd: 1.75 } } }))
+  await $.session.start(START)
+  await clock.settle()
+  await $.session.measure(MEASURE as never)
+  await clock.settle()
+  // The pair read together: usage's own cost, not the measure's older one.
+  expect(costs(calls)).toEqual([['cost=1.7500', 'since=1700000000123']])
+})
+
+test('a cost goes alone to a broker that did not take `since`, or when the engine cannot say', async ($, on) => {
+  const clock = mock.clock(on)
+  const { calls } = atrium(on, healthy)
+  measures(on)
+  let asked = 0
+  on('session.usage', () => {
+    asked += 1
+    throw new Error('no usage here')
+  })
+  await $.session.start(START)
+  await clock.settle()
+  await $.session.measure(MEASURE as never)
+  await clock.settle()
+  expect(costs(calls)).toEqual([['cost=1.5000']])
+  expect(asked).toBe(0)
+})
+
+test('a cost whose usage read fails still goes, alone', async ($, on) => {
+  const clock = mock.clock(on)
+  const { calls } = atrium(on, verb => (verb === 'hello' ? { ...HELLO, accepted: [...HELLO.accepted, 'since'] } : verb === 'whoami' ? WHO : OK))
+  measures(on)
+  on('session.usage', () => {
+    throw new Error('no usage here')
+  })
+  await $.session.start(START)
+  await clock.settle()
+  await $.session.measure(MEASURE as never)
+  await clock.settle()
+  expect(costs(calls)).toEqual([['cost=1.5000']])
 })
 
 test('a hello that hangs past its deadline: the session starts, the tool call runs, the failure is counted', async ($, on) => {

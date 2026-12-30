@@ -39,8 +39,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The capabilities a mod may declare and the broker will act on. Anything
 /// else in a `hello` is dropped from `accepted` and never consulted.
+///
+/// `since`: the mod reports a cost with `since=<ms>`, when the engine's count
+/// of it began, so the budget can tell a resumed session that carried its
+/// total on from one that started over ([`crate::budget::Budget::reported`]).
+/// A mod not offered it sends the cost alone, which an older broker parses.
 pub const CAPS: &[&str] = &[
-    "status", "inbox", "answer", "context", "tools", "guard", "ask",
+    "status", "inbox", "answer", "context", "tools", "guard", "ask", "since",
 ];
 
 /// A status report older than this is ignored and the inferred status is used
@@ -573,6 +578,10 @@ pub struct Report {
     pub context_pct: Option<u8>,
     /// The session's cost so far, in dollars.
     pub cost_usd: Option<f64>,
+    /// When the engine's count of that cost began, in ms since the epoch:
+    /// the same across a resume that carried the total on, new when it
+    /// started over. Only with a cost; `None` from a mod that cannot say.
+    pub cost_since: Option<u64>,
     /// Turns completed so far.
     pub turns: Option<u64>,
     /// The text of the last completed turn's answer.

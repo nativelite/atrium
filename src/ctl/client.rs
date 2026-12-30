@@ -1229,7 +1229,7 @@ fn hello_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
     Ok(())
 }
 
-/// `report [status=<s>] [reason=<r>] [context=<pct>] [cost=<usd>] [turns=<n>] [answer=<text...>]
+/// `report [status=<s>] [reason=<r>] [context=<pct>] [cost=<usd> [since=<ms>]] [turns=<n>] [answer=<text...>]
 /// [doing=<caption>] [touched=<path>]... [ask=<id> reply=<text>]`
 /// — a pane's mod reporting about itself. Numbers are typed on the wire so the
 /// server never parses text it did not ask for. `touched` may repeat: one
@@ -1310,9 +1310,18 @@ fn report_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
                     })?;
                 pairs.push(("cost", Value::Number(Number::Float(c))));
             }
+            // When the engine's count of that cost began, in ms since the
+            // epoch (`Budget::reported`).
+            "since" => {
+                let n = parse_whole(&val)
+                    .map_err(|()| format!("report: since must be a whole number, got {val:?}"))?
+                    .and_then(|n| i64::try_from(n).ok())
+                    .ok_or_else(|| format!("report: since {val} is too large"))?;
+                pairs.push(("since", Value::Number(Number::Int(n))));
+            }
             other => {
                 return Err(format!(
-                    "report: unknown field {other:?} (use status, reason, context, cost, turns, \
+                    "report: unknown field {other:?} (use status, reason, context, cost, since, turns, \
                      answer, doing, touched, ask, reply, fail, fail_class, fail_at, fail_thrown, fail_msg)"
                 ))
             }
