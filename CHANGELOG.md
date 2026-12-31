@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-30
+
 ### Added
 - **Warm forks (opt-in).** `atrium ctl spawn --fork-of <pane>` starts a claude
   worker on a copy of another pane's conversation, so code that pane has read
@@ -75,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A resumed Claude session's spending is not counted twice.** Claude Code
   reports a resumed conversation's cost as running on from before; with the
   mod's `since` (when the conversation first started) atrium tells that from a
-  fresh count and charges a budget only what is new.
+  fresh count and charges a budget only what is new. The mod is 0.4.0;
+  `atrium mod install` refreshes an installed one.
 - **atrium no longer crashes at startup on a terminal that reports no size
   yet** (0x0, as a pty sized just after its program starts can). It opens at
   24x80 and takes the real size as soon as the terminal has one.
