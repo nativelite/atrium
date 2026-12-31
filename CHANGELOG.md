@@ -72,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An agent in `automode` no longer reads as waiting for approval while Claude
   Code's own safety check decides**, and one whose prompt is on screen reads so
   for as long as it is there.
+- **A resumed Claude session's spending is not counted twice.** Claude Code
+  reports a resumed conversation's cost as running on from before; with the
+  mod's `since` (when the conversation first started) atrium tells that from a
+  fresh count and charges a budget only what is new.
+- **atrium no longer crashes at startup on a terminal that reports no size
+  yet** (0x0, as a pty sized just after its program starts can). It opens at
+  24x80 and takes the real size as soon as the terminal has one.
+- **The last output of a program that exits at once is shown.** A pane was
+  dropped as soon as its program was seen to exit, sometimes before its final
+  output had been read; a one-shot command could show nothing.
 - atrium's own tests pass when run in an atrium pane.
 - `atrium cost` priced a session as unknown when Claude Code had written a notice
   of its own into the transcript (no model, no tokens).
