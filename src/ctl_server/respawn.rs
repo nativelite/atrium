@@ -148,6 +148,7 @@ pub(crate) fn respawn(
     p.term = new_pane.term;
     p.filter = new_pane.filter;
     p.exited = false;
+    p.exit_seen = None;
     p.session_id = new_pane.session_id.clone();
     p.launch_ms = new_pane.launch_ms;
     p.cwd = new_pane.cwd;
@@ -628,6 +629,7 @@ pub(crate) fn teammate(
     p.filter = new_pane.filter;
     p.title = new_pane.title;
     p.exited = false;
+    p.exit_seen = None;
     p.session_id = new_pane.session_id;
     p.launch_ms = new_pane.launch_ms;
     p.cwd = new_pane.cwd;

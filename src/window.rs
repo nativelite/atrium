@@ -31,6 +31,10 @@ pub(crate) struct Pane {
     /// onto — and submitted with — what the human is typing.
     pub(crate) draft: atrium::deliver::Draft,
     pub(crate) exited: bool,
+    /// When the loop first saw this pane's child gone with its output not yet
+    /// ended: the pane waits out [`crate::loop_phases::EXIT_DRAIN_GRACE`] from
+    /// here for its last bytes. `None` while the child runs.
+    pub(crate) exit_seen: Option<std::time::Instant>,
     /// The session id atrium injected via `--session-id` when this pane is an
     /// agent it launched (§3.3). `None` for shells and agents atrium did not
     /// bind. The binder maps this to the pane's live `agsess::Status`.

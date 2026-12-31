@@ -88,3 +88,15 @@ pub(super) fn adopt_size((r, c): (u16, u16), (rows, cols): (u16, u16)) -> bool {
     let altscreen_reserve = c == cols && r < rows && rows - r <= ALT_SCREEN_RESERVE_ROWS;
     (r, c) != (rows, cols) && r >= 3 && !altscreen_reserve
 }
+
+/// The size a session opens at, from what the terminal reported. A pty whose
+/// size has not been set yet reports 0x0 (a harness that sizes its pty just
+/// after the spawn loses that race under load), and the scroll region is
+/// `rows - 1` deep: 0 rows was a subtract overflow at startup. A size
+/// `adopt_size` would never take is not one to open at either: 24x80 until
+/// the watcher sees a real one.
+pub(super) fn opening_size(reported: Option<(u16, u16)>) -> (u16, u16) {
+    reported
+        .filter(|&(r, c)| r >= 3 && c >= 1)
+        .unwrap_or((24, 80))
+}

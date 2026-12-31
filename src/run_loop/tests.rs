@@ -1,7 +1,18 @@
 //! The loop's pure decisions.
 
-use super::resize::adopt_size;
+use super::resize::{adopt_size, opening_size};
 use super::*;
+
+/// A pty not sized yet reports 0x0; opening at it was `rows - 1` on zero.
+#[test]
+fn a_session_opens_at_a_real_size_or_at_24_by_80() {
+    assert_eq!(opening_size(Some((50, 132))), (50, 132));
+    assert_eq!(opening_size(Some((3, 1))), (3, 1));
+    assert_eq!(opening_size(Some((0, 0))), (24, 80));
+    assert_eq!(opening_size(Some((2, 80))), (24, 80));
+    assert_eq!(opening_size(Some((40, 0))), (24, 80));
+    assert_eq!(opening_size(None), (24, 80));
+}
 
 #[test]
 fn a_resize_to_the_same_size_is_not_adopted() {

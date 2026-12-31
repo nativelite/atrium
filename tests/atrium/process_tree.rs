@@ -327,6 +327,26 @@ fn quitting_kills_the_panes_whole_process_tree() {
 /// watchdog is a re-exec of atrium that outlives the session: when atrium vanishes
 /// it kills every process group the crash registry names. This is the only layer
 /// that covers a death atrium cannot observe.
+/// Wait until atrium `pid` has registered its pane and started the watchdog,
+/// and return the registry's path. Waited for, not slept: under a loaded
+/// suite a fixed 600-800ms was sometimes before the registry's first write.
+#[cfg(unix)]
+fn wait_for_the_watchdog(pid: u32) -> std::path::PathBuf {
+    let registry = atrium::reap::registry_path(pid);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !registry.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "atrium should have written {} before we take it away",
+            registry.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The watchdog is spawned just after that write, in the same tick.
+    std::thread::sleep(Duration::from_millis(300));
+    registry
+}
+
 #[cfg(unix)]
 #[test]
 fn a_sigkilled_atrium_still_takes_its_tree_down() {
@@ -348,12 +368,10 @@ fn a_sigkilled_atrium_still_takes_its_tree_down() {
         );
         std::thread::sleep(Duration::from_millis(100));
     };
-    // Give the loop a tick to register the pane and start the watchdog.
-    std::thread::sleep(Duration::from_millis(600));
-
     // The one death atrium cannot handle.
     let atrium = p.pid();
     assert!(atrium != 0, "no atrium pid");
+    wait_for_the_watchdog(atrium);
     let _ = std::process::Command::new("kill")
         .args(["-KILL", &atrium.to_string()])
         .status();
@@ -414,17 +432,9 @@ fn a_sigkilled_atrium_takes_its_tree_down_even_with_no_registry() {
         );
         std::thread::sleep(Duration::from_millis(100));
     };
-    // Let the loop register the pane, write the registry and start the watchdog.
-    std::thread::sleep(Duration::from_millis(800));
-
     let atrium = p.pid();
     assert!(atrium != 0, "no atrium pid");
-    let registry = atrium::reap::registry_path(atrium);
-    assert!(
-        registry.exists(),
-        "atrium should have written {} before we take it away",
-        registry.display()
-    );
+    let registry = wait_for_the_watchdog(atrium);
     std::fs::remove_file(&registry).expect("remove the registry");
 
     let _ = std::process::Command::new("kill")

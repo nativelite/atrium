@@ -118,6 +118,14 @@ pub(crate) fn spawn_atrium_shell(rows: u16, cols: u16) -> pty::Pty {
     argv.extend(args);
     let mut p = pty::Pty::spawn(env!("CARGO_BIN_EXE_atrium"), &argv, rows, cols).unwrap();
     let bar: &[u8] = if cfg!(windows) { b"1:cmd" } else { b"1:sh" };
-    read_until(&mut p, bar, Duration::from_secs(15));
+    let start = Instant::now();
+    let out = read_until(&mut p, bar, Duration::from_secs(15));
+    assert!(
+        contains(&out, bar),
+        "no bar after {:?} (exited: {:?}): {:?}",
+        start.elapsed(),
+        p.try_wait(),
+        String::from_utf8_lossy(&out)
+    );
     p
 }
