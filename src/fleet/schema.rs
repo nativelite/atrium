@@ -94,6 +94,28 @@ pub struct Fleet {
     /// one decision posted to its parent: "checkpoint and respawn?". Never a
     /// respawn by itself ([`crate::modstate::ModState::respawn_crossing`]).
     pub respawn_at: Option<u8>,
+    /// `budget_usd`: what the whole fleet may spend ([`crate::budget`]). Absent,
+    /// there is no limit.
+    pub budget_usd: Option<f64>,
+    /// `budget_stop_after_min`: pause agents this long after a limit is reached.
+    /// Absent, they go on.
+    pub budget_stop_after_min: Option<u64>,
+    /// `stuck_after`: pause a claude agent that repeats a step with the same
+    /// result this many times ([`crate::stuck`]). Absent, none is.
+    pub stuck_after: Option<usize>,
+    /// `done_check`: the command that has to pass on an item's commit before
+    /// the board says `DONE` ([`crate::proof`]). Absent, the board takes an
+    /// agent's word.
+    pub done_check: Option<String>,
+    /// `done_check_min`: how many minutes it may take.
+    pub done_check_min: Option<u64>,
+    /// `merge_into`: the branch what passed the check is merged into. Absent,
+    /// atrium merges nothing.
+    pub merge_into: Option<String>,
+    /// `wait_for_review`: merge only what somebody else than its author reviewed.
+    pub wait_for_review: Option<bool>,
+    /// `record`: keep a record of each finished board item ([`crate::records`]).
+    pub record: Option<bool>,
     /// Optional context-mode configuration for the whole fleet. Absent → no
     /// context injection; present → [`crate::context::parse_block`] resolves the
     /// provider and share level tolerantly (unknown values warn to stderr and
@@ -193,6 +215,11 @@ pub struct Agent {
     /// composes with the existing checks instead of replacing them: an agent with
     /// `can_spawn` still cannot exceed the trust ceiling or the depth cap.
     pub can_spawn: Option<bool>,
+    /// A session meant to be forked: its system prompt names no pane. Default
+    /// false.
+    pub shared: bool,
+    /// What this agent and the agents it starts may spend ([`crate::budget`]).
+    pub budget_usd: Option<f64>,
     /// Per-agent trust posture (`"plan"` / `"accept"` / `"automode"` / `"skip"`),
     /// overriding the fleet/session posture for THIS agent only. The reason it
     /// exists is mixed-model fleets: `automode` is gated per model on Anthropic's
@@ -225,6 +252,34 @@ pub struct Agent {
     /// What this codex pane may do beyond its posture, over the fleet's own
     /// `codex` block ([`crate::vendors::perms::CodexPerms`]). codex agents only.
     pub codex: Option<crate::vendors::perms::CodexPerms>,
+}
+
+impl Fleet {
+    /// The check behind `DONE`, for a fleet launched from `cwd`.
+    pub fn done_check(&self, cwd: &std::path::Path) -> Option<crate::proof::Check> {
+        Some(crate::proof::Check {
+            command: self.done_check.clone()?,
+            minutes: self.done_check_min.unwrap_or(crate::proof::DEFAULT_MIN),
+            base: crate::worktree::base_dir(self, cwd)
+                .to_string_lossy()
+                .into_owned(),
+            merge_into: self.merge_into.clone(),
+            wait_for_review: self.wait_for_review == Some(true),
+        })
+    }
+
+    /// The limits this file sets; none when it sets none.
+    pub fn budget(&self) -> crate::budget::Book {
+        let mut book = crate::budget::Book::default();
+        book.fleet = self.budget_usd;
+        book.agents = self
+            .agents
+            .iter()
+            .filter_map(|a| Some((a.name.clone(), a.budget_usd?)))
+            .collect();
+        book.stop_after_min = self.budget_stop_after_min;
+        book
+    }
 }
 
 impl Agent {
@@ -292,6 +347,16 @@ impl Agent {
         }
         v
     }
+}
+
+/// A `budget_usd`, of the fleet or one agent.
+fn budget(v: Option<&json::Value>, whose: &str) -> Result<Option<f64>, String> {
+    v.map(|v| {
+        v.as_f64()
+            .filter(|n| crate::budget::is_limit(*n))
+            .ok_or_else(|| format!("{whose}: \"budget_usd\" must be a number of dollars above 0"))
+    })
+    .transpose()
 }
 
 /// Parse an `atrium.fleet.json` text into the typed [`Fleets`] map.
@@ -408,6 +473,86 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         ),
         None => None,
     };
+    let budget_usd = budget(get("budget_usd"), &format!("fleet {name:?}"))?;
+    let budget_stop_after_min = match get("budget_stop_after_min") {
+        Some(v) => Some(v.as_i64().and_then(|n| u64::try_from(n).ok()).ok_or_else(
+            || format!("fleet {name:?}: \"budget_stop_after_min\" must be a whole number of minutes"),
+        )?),
+        None => None,
+    };
+    let stuck_after = match get("stuck_after") {
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| crate::stuck::AFTER.contains(n))
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"stuck_after\" must be a number of repeats, 3..20")
+                })?,
+        ),
+        None => None,
+    };
+    let done_check = match get("done_check") {
+        Some(v) => Some(
+            v.as_str()
+                .filter(|c| !c.trim().is_empty() && !c.chars().any(char::is_control))
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"done_check\" must be a command on one line")
+                })?,
+        ),
+        None => None,
+    };
+    let record = match get("record") {
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| format!("fleet {name:?}: \"record\" must be true or false"))?,
+        ),
+        None => None,
+    };
+    let done_check_min = match get("done_check_min") {
+        Some(_) if done_check.is_none() => {
+            return Err(format!(
+                "fleet {name:?}: \"done_check_min\" needs a \"done_check\""
+            ))
+        }
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|n| crate::proof::MINUTES.contains(n))
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"done_check_min\" must be whole minutes, 1..600")
+                })?,
+        ),
+        None => None,
+    };
+    let merge_into = match get("merge_into") {
+        Some(_) if done_check.is_none() => {
+            return Err(format!(
+            "fleet {name:?}: \"merge_into\" needs a \"done_check\": only what passed one is merged"
+        ))
+        }
+        Some(v) => Some(
+            v.as_str()
+                .filter(|b| crate::proof::branch_name(b))
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    format!("fleet {name:?}: \"merge_into\" must be the name of a branch")
+                })?,
+        ),
+        None => None,
+    };
+    let wait_for_review =
+        match get("wait_for_review") {
+            Some(v) => Some(v.as_bool().ok_or_else(|| {
+                format!("fleet {name:?}: \"wait_for_review\" must be true or false")
+            })?),
+            None => None,
+        };
+    if wait_for_review == Some(true) && merge_into.is_none() {
+        return Err(format!(
+            "fleet {name:?}: \"wait_for_review\" needs a \"merge_into\": it is the merge that waits"
+        ));
+    }
     let subagents_keep =
         match get("subagents_keep") {
             Some(v) => Some(v.as_bool().ok_or_else(|| {
@@ -548,7 +693,7 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         )?),
         None => None,
     };
-    Ok(Fleet {
+    let fleet = Fleet {
         codex,
         grid,
         trust,
@@ -563,6 +708,14 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         subagents_keep,
         captions,
         respawn_at,
+        budget_usd,
+        budget_stop_after_min,
+        stuck_after,
+        done_check,
+        done_check_min,
+        merge_into,
+        wait_for_review,
+        record,
         identity,
         context,
         topics,
@@ -574,7 +727,13 @@ fn parse_fleet(name: &str, val: &json::Value) -> Result<Fleet, String> {
         deny,
         claude_aliases,
         agents,
-    })
+    };
+    if fleet.budget_stop_after_min.is_some() && !fleet.budget().on() {
+        return Err(format!(
+            "fleet {name:?}: \"budget_stop_after_min\" needs a \"budget_usd\", the fleet's or an agent's"
+        ));
+    }
+    Ok(fleet)
 }
 
 /// A `deny` list: an array of strings, or an error naming `whose` field.
@@ -606,6 +765,11 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
         .and_then(|v| v.as_str())
         .ok_or_else(|| format!("fleet {fleet:?} agent #{idx}: missing string \"name\""))?
         .to_string();
+    if crate::operator::role_reserved(&name) {
+        return Err(format!(
+            "fleet {fleet:?} agent {name:?}: the name is reserved: \"operator\", \"operator:<name>\" and \"atrium\" (and anything that reads like them) name callers that are not panes"
+        ));
+    }
 
     let cmd_val = get("cmd")
         .ok_or_else(|| format!("fleet {fleet:?} agent {name:?}: missing \"cmd\" array"))?;
@@ -651,6 +815,13 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
             })?),
             None => None,
         };
+    let shared = match get("shared") {
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("fleet agent {name:?}: \"shared\" must be true or false"))?,
+        None => false,
+    };
+    let budget_usd = budget(get("budget_usd"), &format!("fleet agent {name:?}"))?;
     let kickoff = str_field("kickoff")?;
     let worktree = str_field("worktree")?;
     let trust = str_field("trust")?;
@@ -697,6 +868,8 @@ fn parse_agent(fleet: &str, idx: usize, val: &json::Value) -> Result<Agent, Stri
         model,
         effort,
         can_spawn,
+        shared,
+        budget_usd,
         trust,
         worktree,
         kickoff,

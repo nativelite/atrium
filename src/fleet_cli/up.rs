@@ -481,6 +481,20 @@ fn approve(launch: &FleetLaunch) -> Result<Option<Teardown>, String> {
     atrium::tmux_shim::set_session_teams_env(fleet.teams_env.clone().unwrap_or_default());
     // And when an idle pane's parent is asked to checkpoint and respawn it.
     atrium::modstate::set_session_respawn_at(fleet.respawn_at);
+    // And what it may spend.
+    let budget = fleet.budget();
+    if budget.on() {
+        atrium::budget::set_session_book(budget);
+    }
+    // And when an agent that goes in circles is paused.
+    atrium::stuck::set_session_after(fleet.stuck_after);
+    // And what has to pass before the board says DONE.
+    atrium::proof::set_session(fleet.done_check(&launch.cwd));
+    // And whether finished items are recorded.
+    atrium::records::set_session(fleet.record.unwrap_or(false).then(|| {
+        let now = atrium::session_store::now_ms();
+        atrium::records::Book::new(format!("{}-{now}", std::process::id()))
+    }));
     // And whether the mod may spend a small model call on captions.
     atrium::modstate::set_session_captions(fleet.captions.unwrap_or(false));
     // And how its claude panes run the model's subagents.
@@ -512,6 +526,19 @@ fn approve(launch: &FleetLaunch) -> Result<Option<Teardown>, String> {
     // first to clear records orphaned by a prior crashed run. The plan + base ref
     // are kept for teardown after the run loop exits.
     let mut teardown: Option<Teardown> = None;
+    let merge_into = fleet.merge_into.as_deref();
+    let board = launch.allow_ctl && atrium::worktree::is_git_repo(&launch.cwd);
+    if let Some(branch) = merge_into.filter(|_| board) {
+        let bad = |why: String| format!("atrium fleet: \"merge_into\": {}", fsan(&why));
+        if launch.wt_active && launch.wt_plans.iter().any(|p| p.branch == branch) {
+            return Err(bad(format!(
+                "{branch} is the branch of one of this fleet's worktrees: name another"
+            )));
+        }
+        if let Some(note) = atrium::proof::run::prepare(&launch.cwd, branch).map_err(bad)? {
+            eprintln!("atrium fleet: warning: {}", fsan(&note));
+        }
+    }
     if launch.wt_active {
         let cwd = &launch.cwd;
         let _ = atrium::worktree::prune(cwd);
@@ -660,13 +687,6 @@ fn run_session(
         }
     };
 
-    // What the spawn flashed (an identity that did not resolve) has no bar to
-    // show on when headless: say it on stderr. Attached, unchanged.
-    if headless.is_some() {
-        if let Some((note, _)) = flash.take() {
-            crate::run_loop::stderr_line(&note);
-        }
-    }
     // New panes / splits opened later host a shell under the fleet's default
     // identity — a scratch pane in-role, not another copy of an agent.
     let scratch = vec![default_shell()];
@@ -708,6 +728,10 @@ fn run_session(
             // A fleet may declare a canonical topic vocabulary; when it does, the bus
             // runs strict. Absent ⇒ soft-gate.
             canonical_topics: fleet.topics.clone(),
+            // What the bind and the spawn flashed (a ctl bind that failed, an
+            // identity that did not resolve). The loop shows it in the bar, or on
+            // stderr when headless.
+            flash,
         },
     )
 }

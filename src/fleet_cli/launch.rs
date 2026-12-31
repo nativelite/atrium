@@ -388,7 +388,8 @@ pub(crate) fn spawn_fleet_window(
                 cwd: cwd.as_deref(),
                 mode: agent_mode,
                 extra_env: &ctx_vars,
-                extra_norms: pane_norms.as_deref(),
+                // They name one worktree, and a shared session's forks inherit them.
+                extra_norms: pane_norms.as_deref().filter(|_| !agent.shared),
                 deny: &agent.deny,
                 codex: agent_codex.as_ref(),
             },
@@ -405,6 +406,7 @@ pub(crate) fn spawn_fleet_window(
                 // human-pane behaviour (true); a fleet agent gets only what its
                 // entry declares.
                 pane.can_spawn = can_spawn;
+                pane.shared = agent.shared;
                 // `fleet_launch` appends the kickoff as the last argument; a resume
                 // needs to know that to leave it out.
                 pane.kickoff = agent.kickoff.is_some();

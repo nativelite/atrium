@@ -586,6 +586,7 @@ fn report_builds_typed_numbers_and_parses() {
             "status=waiting-approval",
             "context=42",
             "cost=1.25",
+            "since=1700000000123",
             "turns=7",
             "answer=all",
             "done",
@@ -600,6 +601,7 @@ fn report_builds_typed_numbers_and_parses() {
             assert_eq!(r.status, Some(crate::modstate::ModStatus::WaitingApproval));
             assert_eq!(r.context_pct, Some(42));
             assert_eq!(r.cost_usd, Some(1.25));
+            assert_eq!(r.cost_since, Some(1_700_000_000_123));
             assert_eq!(r.turns, Some(7));
             assert_eq!(r.answer.as_deref(), Some("all done here"));
             assert_eq!(r.reason, None);
@@ -614,6 +616,10 @@ fn report_refuses_nonsense_on_both_sides() {
     assert!(build_request(&v(&["report", "context=101"]), None).is_err());
     assert!(build_request(&v(&["report", "cost=-1"]), None).is_err());
     assert!(build_request(&v(&["report", "turns=x"]), None).is_err());
+    assert!(build_request(&v(&["report", "cost=1", "since=-1"]), None).is_err());
+    assert!(build_request(&v(&["report", "cost=1", "since=soon"]), None).is_err());
+    let err = parse_request(r#"{"cmd":"report","status":"idle","since":5}"#).unwrap_err();
+    assert!(err.contains("goes with a cost"), "{err}");
     assert!(build_request(&v(&["report", "mood=great"]), None).is_err());
     let err = parse_request(r#"{"cmd":"report","status":"busy"}"#).unwrap_err();
     assert!(err.contains("busy"), "names the bad label: {err}");
@@ -1767,6 +1773,29 @@ fn a_hold_spawn_takes_nothing_that_would_make_it_another_spawn() {
     assert!(parse_request(r#"{"cmd":"spawn","hold":false}"#).is_err());
 }
 
+#[test]
+fn a_shared_spawn_is_asked_for_by_flag_and_never_with_hold() {
+    let shared = |args: &[&str]| {
+        let line = build_request(&v(args), Some(3)).unwrap();
+        let Cmd::Spawn(sp) = parse_request(&line).unwrap().cmd else {
+            panic!("a spawn");
+        };
+        sp.shared
+    };
+    assert!(shared(&["spawn", "--shared", "--", "claude"]));
+    assert!(!shared(&["spawn", "--", "claude"]));
+    assert!(build_request(&v(&["spawn", "--here", "--hold", "--shared"]), Some(3)).is_err());
+    for body in [
+        r#""shared":"yes","argv":["claude"]"#,
+        r#""shared":1,"argv":["claude"]"#,
+        r#""shared":null,"argv":["claude"]"#,
+        r#""hold":true,"window":false,"shared":true"#,
+    ] {
+        let line = format!(r#"{{"cmd":"spawn",{body}}}"#);
+        assert!(parse_request(&line).is_err(), "{line}");
+    }
+}
+
 /// `respawn <pane> --teammate <line>`: the line travels untouched, and the
 /// audit label holds flag names and counts, never a value.
 #[test]
@@ -1855,4 +1884,16 @@ fn a_teammate_respawn_takes_no_identity_mode_role_command_or_environment() {
         let e = parse_request(&line).unwrap_err();
         assert!(e.contains("a teammate respawn takes no"), "{line}: {e}");
     }
+}
+
+#[test]
+fn fork_of_is_sent_as_text_and_never_with_hold() {
+    for bad in [
+        r#"{"cmd":"spawn","argv":[],"fork_of":3}"#,
+        r#"{"cmd":"spawn","hold":true,"window":false,"fork_of":"a"}"#,
+    ] {
+        assert!(parse_request(bad).is_err(), "{bad}");
+    }
+    let r = parse_request(r#"{"cmd":"spawn","argv":[],"fork_of":"a"}"#).unwrap();
+    assert!(matches!(r.cmd, Cmd::Spawn(sp) if sp.fork_of.as_deref() == Some("a")));
 }

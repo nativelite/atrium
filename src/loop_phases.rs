@@ -295,6 +295,20 @@ pub(crate) fn unstick_sync_frame(pane: &mut Pane) {
     }
 }
 
+/// How long a pane whose child has exited may hold its output open. A child
+/// writes its last bytes and exits; the loop can see the exit before the
+/// pane's reader has read them, and a pane dropped then took them with it (a
+/// one-shot command's whole output, under load). The end of its output marks a
+/// pane exited (the drains, on `Some(0)`), which is almost always at once; this
+/// bounds the wait for a pane whose pty outlives its child, as when a
+/// backgrounded grandchild still holds it. On Windows the output only ends
+/// when atrium closes the pseudo console, so every exit waits the grace out:
+/// kept short there, so closing a pane is not felt.
+#[cfg(unix)]
+pub(crate) const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(500);
+#[cfg(windows)]
+pub(crate) const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(150);
+
 /// Phase 4 of the loop (first half): mark panes whose child exited, collapse
 /// them out of each window's split tree and drop them. Returns whether any window
 /// lost a pane (the caller removes emptied windows and re-tiles).
@@ -302,8 +316,14 @@ pub(crate) fn drop_exited_panes(windows: &mut [Window]) -> bool {
     let mut layout_changed = false;
     for w in windows.iter_mut() {
         for pane in w.panes.iter_mut() {
+            if pane.exited {
+                continue;
+            }
             if let Ok(Some(_)) = pane.pty.try_wait() {
-                pane.exited = true;
+                let seen = *pane.exit_seen.get_or_insert_with(std::time::Instant::now);
+                if seen.elapsed() >= EXIT_DRAIN_GRACE {
+                    pane.exited = true;
+                }
             }
         }
         if w.panes.iter().any(|p| p.exited) {
@@ -811,6 +831,45 @@ mod tests {
             &mut flash,
         )
         .expect("a shell to host the pane")
+    }
+
+    /// A pane whose child exited is not dropped while its output may still be
+    /// coming: here a backgrounded grandchild holds the pty, so the output
+    /// never ends, and the pane goes once the grace is out.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_whose_child_exited_waits_a_bounded_while_for_its_output() {
+        let command = ["sh", "-c", "sleep 2 & exit 0"].map(str::to_string);
+        let mut flash = None;
+        let mut windows = vec![spawn_window(
+            PaneSpec {
+                command: &command,
+                id: 0,
+                identity: None,
+                cwd: None,
+                mode: atrium::ctl::TrustMode::Off,
+                extra_env: &[],
+                extra_norms: None,
+                deny: &[],
+                codex: None,
+            },
+            5,
+            20,
+            &mut flash,
+        )
+        .expect("a shell to host the pane")];
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !matches!(windows[0].panes[0].pty.try_wait(), Ok(Some(_))) {
+            assert!(std::time::Instant::now() < end, "the child never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!drop_exited_panes(&mut windows), "dropped at the exit");
+        assert_eq!(windows[0].panes.len(), 1);
+        assert!(windows[0].panes[0].exit_seen.is_some());
+
+        windows[0].panes[0].exit_seen = std::time::Instant::now().checked_sub(EXIT_DRAIN_GRACE);
+        assert!(drop_exited_panes(&mut windows), "kept past the grace");
+        assert!(windows[0].panes.is_empty());
     }
 
     /// What the program says lands on the pane through its emulator: a title

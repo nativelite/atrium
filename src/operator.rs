@@ -89,13 +89,15 @@ pub const VERBS: &[&str] = &[
     "ping",
     "metrics",
     "attach",
+    "screen",
+    "press",
 ];
 
 /// The verbs whose reply carries a model's words or the paths it edited. Like
 /// every verb they are off unless the entry names them; they are listed apart
 /// so the docs, the startup record and the tests can say which grants hand an
 /// operator model output.
-pub const MODEL_OUTPUT: &[&str] = &["answer", "asked", "who"];
+pub const MODEL_OUTPUT: &[&str] = &["answer", "asked", "who", "screen"];
 
 /// The verbs that are about the calling pane's own identity, each with why an
 /// operator cannot use it. Naming one in the token file is a load error, and a
@@ -710,6 +712,9 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
             if let Some(worktree) = &sp.worktree {
                 word("worktree", worktree)?;
             }
+            if let Some(fork_of) = &sp.fork_of {
+                word("fork_of", fork_of)?;
+            }
             if sp.argv.len() > 64 {
                 return Err("argv has more than 64 arguments".to_string());
             }
@@ -777,6 +782,12 @@ pub fn vet(cmd: &Cmd) -> Result<(), String> {
         }
         Cmd::Answer(a) => plain("target", &a.target, 128),
         Cmd::Asked(a) => plain("target", &a.target, 128),
+        Cmd::Screen(r) => plain("target", &r.target, 128),
+        Cmd::Press(r) => {
+            plain("target", &r.target, 128)?;
+            plain("key", &r.key, 16)?;
+            plain("seen", &r.seen, 64)
+        }
         Cmd::Respawn(rr) => {
             plain("target", &rr.target, 128)?;
             match &rr.worktree {
@@ -1104,8 +1115,8 @@ pub fn host_startup(args: Vec<String>) -> Result<Vec<String>, String> {
 fn hosts_no_session(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
-            "ctl" | "bridge" | "attach" | "reap" | "config" | "mod" | "--version" | "-V" | "--help"
-            | "-h" | "--stdin-probe",
+            "ctl" | "bridge" | "attach" | "reap" | "config" | "cost" | "mod" | "--version" | "-V"
+            | "--help" | "-h" | "--stdin-probe",
         ) => true,
         Some(a) if a == crate::reap::WATCHDOG_FLAG => true,
         Some("fleet") => args.get(1).map(String::as_str) != Some("up"),

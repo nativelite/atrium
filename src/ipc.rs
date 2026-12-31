@@ -83,6 +83,17 @@ pub struct Endpoint {
 /// never eaten. A value that cannot be an endpoint, a missing value, or the
 /// flag given twice is the `Err` line.
 pub fn take_socket_flag(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    walk_socket_flag(args, false)
+}
+
+/// [`take_socket_flag`] for `fleet up` and `recover`, whose every argument is
+/// atrium's own: the walk does not stop at a flag of theirs, so the socket
+/// flag may stand anywhere among them.
+pub fn take_own_socket_flag(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    walk_socket_flag(args, true)
+}
+
+fn walk_socket_flag(args: &[String], own: bool) -> Result<(Option<String>, Vec<String>), String> {
     let assigned = format!("{SOCKET_FLAG}=");
     let mut found: Option<String> = None;
     let mut rest: Vec<String> = Vec::with_capacity(args.len());
@@ -109,6 +120,9 @@ pub fn take_socket_flag(args: &[String]) -> Result<(Option<String>, Vec<String>)
                         }))
                     }
                     a if a.starts_with("--trust=") || a.starts_with("--max-depth=") => 1,
+                    // Their value is stepped over, never read as the flag.
+                    "--size" | "--snapshot" if own => 2,
+                    _ if own => 1,
                     _ => break,
                 };
             let end = (i + width).min(args.len());

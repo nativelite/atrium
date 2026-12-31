@@ -98,6 +98,42 @@ fn every_family_answers_help_on_stdout_without_a_session() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("respawn"));
 }
 
+/// `fleet up` and `recover` parse their own flags and used to refuse
+/// `--ctl-socket` as one they did not know. Run where neither can start a
+/// session, each gets as far as saying why.
+#[test]
+fn fleet_up_and_recover_take_the_ctl_socket_flag() {
+    let dir = std::env::temp_dir().join(format!("atrium-sockflag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = if cfg!(windows) { "s" } else { "/tmp/s" };
+    let assigned = format!("--ctl-socket={socket}");
+    let stderr = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_atrium"))
+            .args(args)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .env("ATRIUM_STATE_DIR", dir.join("state"))
+            .env_remove("ATRIUM_CTL")
+            .env_remove("ATRIUM_PANE")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for family in [&["fleet", "up", "nope"][..], &["recover"]] {
+        for flag in [&["--ctl-socket", socket][..], &[&assigned]] {
+            let text = stderr(&[family, flag, &["--allow-ctl"]].concat());
+            assert!(!text.contains("unexpected argument"), "{text}");
+            assert!(!text.contains("ctl-socket"), "{text}");
+        }
+        let text = stderr(&[family, &["--ctl-socket"]].concat());
+        assert!(text.contains("--ctl-socket needs a path"), "{text}");
+        let text = stderr(&[family, &[&assigned, &assigned]].concat());
+        assert!(text.contains("--ctl-socket given twice"), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `atrium mod install --at <dir>` writes the plugin built into the binary, a
 /// second install changes nothing, a hand edit is restored, and `mod status`
 /// reports it through ATRIUM_MOD; with nothing installed it says so and names

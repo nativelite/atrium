@@ -160,6 +160,22 @@ pub(crate) fn pane_label(id: AgentId, role: Option<&str>) -> String {
         .unwrap_or_else(|| format!("pane {}", id.0 + 1))
 }
 
+/// The pane's label, then its parent's, up to the root: whose limits cover it.
+pub(crate) fn chain(windows: &[Window], id: AgentId) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<AgentId> = Vec::new();
+    let mut at = Some(id);
+    while let Some(p) = at
+        .filter(|id| !seen.contains(id))
+        .and_then(|id| pane_by_agent(windows, id))
+    {
+        seen.push(p.agent_id);
+        out.push(pane_label(p.agent_id, p.role.as_deref()));
+        at = p.parent;
+    }
+    out
+}
+
 /// The live pane already wearing `role`, if any. Pure over the candidate set.
 pub(crate) fn role_holder(role: &str, candidates: &[(AgentId, Option<String>)]) -> Option<AgentId> {
     candidates

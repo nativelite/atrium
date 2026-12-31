@@ -467,6 +467,8 @@ fn one_of_each() -> Vec<(&'static str, Cmd)> {
         r#"{"cmd":"ping"}"#,
         r#"{"cmd":"metrics"}"#,
         r#"{"cmd":"attach","pid":42,"tty":"/dev/pts/3"}"#,
+        r#"{"cmd":"screen","target":"1"}"#,
+        r#"{"cmd":"press","target":"1","key":"1","seen":"0123456789abcdef"}"#,
     ];
     assert_eq!(lines.len(), VERBS.len());
     VERBS
@@ -519,7 +521,7 @@ fn an_operator_may_use_the_verbs_its_entry_names_and_no_other_write() {
     }
 }
 
-/// An entry that names every verb it can, except the three that return model
+/// An entry that names every verb it can, except those that return model
 /// output, still cannot read an answer, a reply or who edited a file.
 #[test]
 fn verbs_that_return_model_output_are_off_unless_named() {
@@ -529,7 +531,7 @@ fn verbs_that_return_model_output_are_off_unless_named() {
         .collect();
     let o = ops(&[
         ("wide", TOKEN_A, &all_but),
-        ("reader", TOKEN_B, &["answer", "asked", "who"]),
+        ("reader", TOKEN_B, MODEL_OUTPUT),
     ]);
     let wide = o.authenticate(TOKEN_A).expect("wide");
     let reader = o.authenticate(TOKEN_B).expect("reader");

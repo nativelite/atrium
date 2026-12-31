@@ -346,8 +346,9 @@ session is not offered back
 on `SIGTERM`, `SIGINT` or `SIGHUP` (on Windows, Ctrl+C, Ctrl+Break or its
 console closing), through the same teardown as an attached session. Start it
 in a session of its own (`setsid`, a service unit, a container's init) if it
-should outlive the shell that started it (`nohup` alone is not enough: atrium
-takes `SIGHUP` itself, to tear its panes down).
+should outlive the shell that started it (on unix, `nohup` also keeps it from
+ending on `SIGHUP`: headless, one that was ignored when atrium started stays
+ignored. With a terminal, closing it ends the session, `nohup` or not).
 
 **Attaching** to a headless session (unix): start it `--attachable`, and
 `atrium attach` opens your terminal on it, to watch and type, until `Ctrl+A d`
@@ -480,9 +481,12 @@ environment or in Claude Code's settings. Set Claude Code's
 | `atrium fleet up <name> --headless [--size <rows>x<cols>]` | the same with no terminal, reached through `atrium ctl` alone ([headless](#running-many-agents-at-once)) |
 | `atrium fleet init <template> [--agents N]` / `ls --templates` | start a project's `atrium.fleet.json` from a built-in reference fleet (`solo`, `pair`, `crew`) or one of your own from the global `fleet.json` ([templates](docs/fleets.md#templates)) |
 | `atrium ctl <cmd>` | drive the control plane from inside a pane ([reference](docs/control-plane.md)) |
+| `atrium ctl --operator-token-file <file> screen <pane>` / `press <pane> <key> --seen <name>` | read what an agent in a session with no terminal is asking, and answer it ([from outside](docs/control-plane.md#answering-a-prompt-from-outside)) |
 | `atrium attach --operator-token-file <file> [<pid>]` | open this terminal on a fleet started `--headless --attachable`; `Ctrl+A d` detaches ([attaching](docs/control-plane.md#attaching-a-terminal-atrium-attach)) |
 | `atrium bridge --session <id> --operator-token-file <file> [--topics …]` | carry chosen bus topics between sessions as line-JSON on stdin/stdout, for an adapter that owns the transport ([bridging](docs/control-plane.md#bridging-sessions-atrium-bridge)) |
 | `atrium mod install [--at <dir>]` / `off` / `status` | say yes to the mod: write the Claude Code plugin built into atrium to its folder, so claude panes report their status for certain (the first start offers this once) / say no / what is installed, and the answer that is kept |
+| `atrium cost <transcript>… [--json]` | what claude sessions spent, from their transcripts: tokens, the share read from cache, dollars ([warm forks](docs/control-plane.md#warm-forks-start-workers-from-one-that-has-read-the-code)) |
+| `atrium records [--json \| --path]` | what this project's fleets finished, by kind of work and model: passed, on the first try, dollars to build and to review, and minutes ([task records](docs/fleets.md#task-records)) |
 | `atrium config path` / `init [--at <path>]` | where the user-global config is read from / write a starter there (asks for the location on a first run; see [Config](#config)) |
 | `atrium recover [--list \| --snapshot <path>]` | restore this project's last session — also offered automatically when a launch finds one that crashed ([session recovery](docs/session-recovery.md)) |
 | `atrium reap` / `--reap-orphans` | clean up orphaned pane groups ([reaping](docs/reaping.md)) |

@@ -111,6 +111,14 @@ The file is read **read-only**. atrium never writes it.
 | `teams_env` | optional | The environment variable **names** a Claude Code lead may set on its split-pane teammates in this fleet: an array such as `["AWS_PROFILE", "HTTPS_PROXY"]`, each a letter or `_` then up to 63 of `A-Z a-z 0-9 _`. Empty by default: a teammate gets what atrium gave its lead (identity, context variables, program) and the three team variables, and nothing else from the lead's command line. Set here, it **replaces** the config's `"teams_env"` (an empty array allows none); absent, the config's fills it. The launch banner shows a list that is not empty, with a `WARNING` for names that move where settings are read from or where traffic goes (`CLAUDE_CONFIG_DIR`, `HOME`, `USERPROFILE`, `APPDATA`, `ANTHROPIC_BASE_URL`, anything ending `_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SystemRoot`). Never listable, in any case, and a load error: a name containing `SKIP_PERMISSIONS`, an `ATRIUM_` name, `TMUX`, `TMUX_PANE`, `PATH`, `PATHEXT`, `NODE_OPTIONS`, `BUN_OPTIONS`, `CLAUDE_CODE_PLUGIN_DIRS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, a `DYLD_` name, `BASH_ENV`, `ENV`, `ComSpec`, `SHELL`, `CLAUDE_CODE_SHELL`, `GIT_SSH_COMMAND`, a `GIT_CONFIG_` name, `CARGO_MAKEFLAGS`, `CLAUDE_CODE_TEAMMATE_COMMAND`. Each entry lets any process holding a claude pane's token choose that variable for the pane's teammates, so list a base URL or a proxy only when your leads really set one. A session brought back with `atrium recover` uses the config's list. See [a teammate's environment](control-plane.md#a-teammates-environment). |
 | `subagents` | optional | How the model's subagents run in claude panes: `panes` (visible panes beside the caller, the default), `native` (the engine's own, invisible) or `deny`. |
 | `respawn_at` | optional | A context-window fill, in percent, at which a claude pane that is at its prompt gets one `decision_needed` posted to its parent on the `atrium` topic ("checkpoint and respawn it?"), with the parent woken. Never a respawn by itself. Needs the mod. |
+| `budget_usd` | optional | What the whole fleet may spend, in dollars. **Off unless set.** See [Spending limits](#spending-limits). |
+| `budget_stop_after_min` | optional | With a budget: pause agents this many minutes after a limit is reached (`0` = at once). Absent, running agents go on. |
+| `stuck_after` | optional | Pause a claude agent that repeats a failing step this many times (3 to 20) with the same result, and tell its lead. **Off unless set.** See [Stuck agents](#stuck-agents). |
+| `done_check` | optional | A command atrium runs on an item's commit before the board says `DONE`, such as `"cargo test"`. **Off unless set.** Needs `allow_ctl` and a git repository. See [Proven done](#proven-done). |
+| `record` | optional | `true` keeps a record of each finished board item, for `atrium records`. **Off unless set.** Needs `allow_ctl`. See [Task records](#task-records). |
+| `done_check_min` | optional | How many minutes that command may take, 1 to 600 (default 30). |
+| `merge_into` | optional | A branch atrium merges each item into once it passed `done_check` together with what is there, such as `"next"`. **Off unless set.** See [Merging what passed](#merging-what-passed). |
+| `wait_for_review` | optional | `true`: with `merge_into`, an item that passed is merged only once somebody other than its author reviewed it. **Off unless set.** See [Waiting for a review](#waiting-for-a-review). |
 | `subagents_keep` | optional | `true` leaves a subagent pane open after its answer was collected (default: closed). |
 | `captions` | optional | `true` lets the mod spend a small model call on each pane's caption (a six-word summary of the model's own recent words, at most every twenty seconds); that text leaves the pane for the call, so the default is `false`. The caption from tool calls (`running cargo test`, `editing filter.rs`) is free and always on. |
 | `trust` | optional | The trust posture the whole fleet runs at. |
@@ -163,7 +171,7 @@ Each agent needs a **`name`** and a **`cmd`** (command plus args). Everything el
 
 | Field | Maps to | Meaning |
 | --- | --- | --- |
-| `name` | required | The agent's name in the roster. |
+| `name` | required | The agent's name in the roster. It becomes the pane's role, so it may not be `operator`, `operator:<name>` or `atrium` (or a look-alike of them, as `ctl spawn --role` refuses); the file is rejected naming the fleet and agent. |
 | `cmd` | required | Command and args, for example `["claude"]`. |
 | `identity` | `--identity` | Overrides the fleet-level `identity` for this agent. |
 | `cwd` | spawn directory | The agent is spawned here, so its `CLAUDE.md` auto-loads. Resolved relative to the fleet file's directory; absolute paths are used as-is. |
@@ -172,6 +180,8 @@ Each agent needs a **`name`** and a **`cmd`** (command plus args). Everything el
 | `model` | `--model` | The model to run. |
 | `effort` | `--effort` | The reasoning effort (codex: `-c model_reasoning_effort`). |
 | `can_spawn` | `ctl spawn` capability | May this agent create teammates? **Defaults to `false`.** |
+| `shared` | system prompt | A session other panes will be forked from (`ctl spawn --fork-of`): its system prompt names no pane, role or worktree, and tells it to read but not edit. Defaults to `false`. See [warm forks](control-plane.md#warm-forks-start-workers-from-one-that-has-read-the-code). |
+| `budget_usd` | spending limit | What this agent, and the agents it starts, may spend. Off unless set. See [Spending limits](#spending-limits). |
 | `trust` | `--trust` for this pane | Overrides the fleet-level `trust` for this one agent, capped at the fleet/session ceiling (a per-agent posture can de-escalate, never elevate). See [trust and security](trust-and-security.md). |
 | `worktree` | worktree group | The worktree group this agent joins. Agents sharing a name co-develop one worktree and branch; distinct names are isolated. See [worktrees](worktrees.md). |
 | `kickoff` | first prompt | An opening message submitted to the agent once it is up (distinct from `prompt`, which is appended to its system prompt) — the initiative that starts it working. |
@@ -214,6 +224,279 @@ If a fleet turns the control plane on (`allow_ctl`) and coordinates by spawning 
 Each agent still gets its own `--session-id`, so the agent-aware chrome binds each pane independently.
 
 **A codex agent** takes the same fields, spelled the way codex takes them: codex has no `--append-system-prompt` or `--effort` and exits on either, and its `--add-dir` takes one directory. atrium writes the codex form for an agent whose `cmd` is codex, so one roster can mix the two. Its `prompt`, the ctl directive and the worktree norms reach it as `-c developer_instructions="…"`, which codex puts in its developer message. `deny` still binds claude agents only. Its `cmd` may carry any other codex option (`--enable network_proxy`, `-c model_verbosity="low"`, `--search`, …) except the sandbox and approval ones, which atrium strips, and `-C`/`--add-dir`, which it refuses in favour of `cwd`/`add_dirs`: see [what a codex command may carry](trust-and-security.md#what-a-codex-command-may-carry). With the control plane on, a codex agent at `plan`, `accept` or `automode` is also let reach atrium's control socket from inside its sandbox, and nothing else: see [codex panes](trust-and-security.md#codex-panes).
+
+## Spending limits
+
+Off unless you set one. With no `budget_usd` in the fleet file, nothing is
+counted, shown or refused.
+
+```jsonc
+"budget_usd": 40,              // the whole fleet
+"budget_stop_after_min": 5,    // optional: pause agents 5 minutes after
+"agents": [
+  { "name": "lead", "cmd": ["claude"], "budget_usd": 15 }   // it, and what it starts
+]
+```
+
+- **The bar** shows what was spent, `$12.40/$40`, amber from 80% of any limit.
+- **At 80%** you get one decision, naming who spent most. An agent's own limit
+  goes to its parent, when it has one.
+- **At 100%** `ctl spawn` is refused for every agent the limit covers. Running
+  agents go on, unless `budget_stop_after_min` is set.
+- **The pause**: an agent that is working is told once to save its work. After
+  the grace, any turn it is in is interrupted, what is sent to it waits, and
+  `ctl respawn` is refused. Nothing is killed: raise the limit and it goes on.
+
+**Raise it at the keyboard:** `Ctrl+A :` then `budget 60`. Also `budget dev 10`,
+`budget off`, and `budget` alone for who spent what. This works in a session that
+started without a limit too. In a headless session, `atrium attach` to it first.
+There is deliberately no `ctl` verb for it: an agent cannot raise its own limit.
+
+The count outlives the agents. A respawn, a closed pane or `atrium recover`
+continues it, and recovery restores the limit. An agent's conversation resumed
+in a new process is charged only what it spends from then on: its mod tells
+atrium whether Claude Code kept counting from the old total or started over.
+
+What the figure is, and is not:
+
+- It is Claude Code's own cost figure, which each pane's mod reports when a turn
+  ends. During a turn, and in a pane without a working mod, the transcript is
+  priced about three times a minute, as `atrium cost` does. If a model has no
+  price there, its turns count as they end; without a mod they are not counted,
+  you are told, and the bar shows a `+`: `$12.40+/$40`.
+- On a subscription it is what the same use would cost through the API, not a
+  charge.
+- codex agents are not counted. The launch banner says so.
+- A limit is noticed after the money is spent, so the total ends somewhat past
+  it: by the turns in progress and, with a pause, by the grace.
+- An old conversation resumed into the fleet can bring its earlier cost along.
+- It limits agents that go wrong, not hostile ones: a program an agent runs can
+  spend elsewhere.
+
+## Stuck agents
+
+Off unless you set it. `"stuck_after": 5` pauses a claude agent that is going in
+circles, and asks for new direction.
+
+- **What counts:** the same step failing with the same result 5 times within its
+  last 50 steps, whatever it tried in between. Times, clock readings and long
+  numbers are ignored; anything else that changes is progress, so a test run
+  going from 3 failures to 2 starts a new count. A step that *succeeds* with the
+  same result needs twice as many, almost in a row.
+- **What never counts:** waiting for teammates (`atrium ctl`), and polls that
+  succeed (a command with `sleep`, or `gh`).
+- **What happens:** its turn is interrupted and one decision is posted, with the
+  step and the last line of its result. It goes to the agent's parent; for an
+  agent of the fleet file, which has none, to the pane named `lead`; without
+  one, or when the lead itself is stuck, to you.
+- **What it waits for:** the next `atrium ctl send` to it, or you typing in its
+  pane. News from the bus waits until then. Nothing is killed, and it is judged
+  afresh from there.
+
+It reads the session's transcript, so it works without the mod. It looks at the
+agent's own steps, not at those of subagents run inside it, and codex agents are
+not watched. An agent that is wrong in a new way each time is not caught: this
+sees repetition, not judgement. `atrium recover` keeps the setting.
+
+## Proven done
+
+Off unless you set it. With it, a board item reads `DONE` only after atrium
+itself ran your check on the commit the item names, and it passed:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "done_check_min": 20 }
+```
+
+1. An agent commits and says `atrium ctl board set <item> status=DONE
+   commit=<sha>`, as before. Any status the board shows as done (`shipped`,
+   `complete`, …) counts. Without a commit of this repository it is refused, and
+   told what to do.
+2. The item reads `CHECKING`. Nobody else can claim it meanwhile.
+3. atrium checks that commit out in a folder of its own and runs the command
+   there. Work that was not committed is not in it.
+4. **It passes:** the item reads `DONE`, with `check=passed <commit> in 41s`, and
+   the lead is told. **It fails, or takes too long:** it reads `CHECK-FAILED`,
+   and the agent and its lead get the last lines of the output. Setting `DONE`
+   again checks again.
+
+Naming another commit, or a new claim, makes an old result void. A commit that
+passed for an item is not run a second time. `atrium recover` keeps the setting
+and runs a check again that was cut short.
+
+**The command** is one line for the shell (`sh -c`, or `cmd /C` on Windows), and
+only this file sets it: no `atrium ctl` command can change or skip it. It runs in
+the folder of the checkout that matches the one you launched from.
+`ATRIUM_ITEM` and `ATRIUM_COMMIT` are set, so a script can treat items
+differently.
+
+Checks run one at a time, and cargo builds in them use the session's
+shared build limit. The checkout is fresh, so a check takes as long as a
+clean build: install what the project needs (`"npm ci && npm test"`), and for
+cargo consider a build folder that is kept
+(`"CARGO_TARGET_DIR=$HOME/.cache/my-check cargo test"`). Files git ignores, such
+as `.env`, are not there. Cargo dependencies in folders beside the repository
+are used as they are on disk.
+
+**What it does not promise:**
+
+- The agents write the code *and* the tests. A commit that weakens the project's
+  own test script passes a weaker check. Reviews are for that; a command that
+  does not come from the repository, such as a script in your home folder, is
+  harder to weaken.
+- The command runs code the agents wrote, as you, and without their permission
+  prompts. Do not set it for agents you would not let run the tests themselves.
+- Agents run as your user. One that set out to could edit atrium's files on disk.
+- Only the board is held to it. An agent can still *say* it is done on the bus;
+  the lead should go by the board.
+- One repository: the one you launched from. An item that has no commit there
+  cannot be `DONE`; give it another status, such as `REVIEWED`.
+- A check that could not be made at all (no space, no such branch) is not the
+  agent's to fix: it is put to you as a decision.
+
+## Merging what passed
+
+Off unless you set it. Name a branch, and atrium merges finished work into it,
+with no agent and no tokens spent on it:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "merge_into": "next" }
+```
+
+When an agent sets an item `DONE`, atrium takes `next` as it is, merges the item's
+commit into it in a folder of its own, and runs the check on **the two together**.
+
+- **It passes:** `next` moves to that merge and the item reads `DONE`, with
+  `check=passed <commit> in 41s; merged into next as <merge>`.
+- **It fails:** `next` stays as it was, and the item reads `CHECK-FAILED`. The agent
+  is told to merge `next` into its own branch and fix it there: the work may be fine
+  alone and break with something that landed before it.
+- **It conflicts:** the same, with the files named.
+
+Items land one at a time, in the order they were said to be done, each checked on
+top of all before it. So every state atrium
+moves `next` to has passed your check, and a long run leaves one branch to look at in place of one per agent. Each item is a
+merge of its own, `Merge <item> (<commit>)`, so one can be taken out again with
+`git revert -m 1 <merge>`.
+
+**The branch** is made where you are (`HEAD`) if there is none, and is used as it is
+if there is one. It must not be checked out anywhere, in your folder or an agent's:
+the files there would stay behind. atrium refuses the launch if it is, and asks you
+if that happens later. This is also why it cannot be the branch you are on; when you
+are happy with it, take it yourself: `git merge next`. Your folder, your branch and
+any remote are never touched.
+
+**Good to know:**
+
+- What lands was checked, not reviewed, unless you set
+  [`wait_for_review`](#waiting-for-a-review). A review that fails afterwards is
+  answered with a new commit on the same item, which lands on top.
+- A commit brings all it is built on. Work an agent committed on the same branch and
+  has not finished comes along.
+- Agents start from what you had checked out and do not see `next` by themselves.
+  Have them run `git merge next` before a new item; fewer conflicts come up.
+- No hooks of the repository run for these merges, and they are not signed.
+- `ATRIUM_COMMIT` is the item's commit; `HEAD` in the check is the merge.
+- Agents run as your user, so one could move the branch itself. What atrium merges
+  after that is checked with it.
+
+### Waiting for a review
+
+Off unless you set it:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "merge_into": "next", "wait_for_review": true }
+```
+
+An item that passed its check then reads `IN-REVIEW` in place of `DONE`, and `next`
+stays as it is. The lead is told, with what to read and what to type. The reviewer
+ends with one of:
+
+```bash
+git diff next...<commit>     # all that would land
+atrium ctl board set m1 review=pass commit=<commit>
+atrium ctl board set m1 review=fail commit=<commit> findings="leaks a handle"
+```
+
+- **Pass:** atrium merges it, and the item reads `DONE`. The check is not run again
+  unless something else landed in between.
+- **Fail:** the item reads `REVIEW-FAILED`, and its author gets the findings. The fix
+  is a new commit, which is checked and reviewed anew.
+
+The check goes first because it costs nothing, so nobody is paid to review work that
+does not pass. A review may also come while the check still runs.
+
+**A review counts for one commit**, which is why it names it: work that changed
+since is not approved by it. If an approved item then conflicts with what landed
+before it, the commit that settles that needs a review too.
+
+**Nobody approves their own work.** atrium notes on the item who set it `DONE`
+(`author`) and refuses a pass from them. You are not held to that: from a terminal
+outside the session you can approve anything, also as you hand it in. Agents run as
+your user, so this stops a mistake or a shortcut, not one set on getting around it.
+
+**Somebody has to review.** Nothing lands until they do, so for a run you leave alone
+have a reviewer in the fleet, or a lead with `can_spawn`. With no lead to tell, the
+review is put to you as a decision.
+
+## Task records
+
+Off unless you set it. With it, atrium writes one line each time an agent says a
+board item is done, so you can see which model does which work well, and at what
+cost:
+
+```json
+{ "allow_ctl": true, "done_check": "cargo test", "record": true }
+```
+
+```console
+$ atrium records
+kind     model              items  passed  1st try  failed  unproven  $/passed  +review  minutes
+docs     claude-haiku-5-5       9       8        7       1         0     $0.06    $0.11        4
+fix      claude-haiku-5-5      12       7        4       4         1     $0.31    $0.52       19
+fix      claude-sonnet-5-6     22      20       17       2         0     $0.44    $0.38       11
+
+on no item, such as leading: $2.10 (lead $2.10)
+in all: $25.67
+```
+
+- **passed** is never an agent's word. It means the fleet's
+  [`done_check`](#proven-done) passed, or a reviewer set `review=pass` on the
+  item. Without either, an item is `unproven`. `review=fail` counts as failed. A
+  review does not undo a check that failed.
+- **$/passed** is what building one cost, with failed tries in it.
+- **+review** is what reviewing it added: all the reviewer spent since its last
+  record, up to when it set `review=pass` or `review=fail`. Reviewing can cost more
+  than the building, so cheap work that takes more of it may not be cheap.
+- **on no item** is written when the session ends: what each agent spent that is on
+  no finished item. For the most part that is leading.
+- **kind** is the item's `kind` field; without one, the first word of a commit
+  message such as `fix: …`. Set it when the item is made, so like is compared with
+  like: `atrium ctl board set <item> kind=fix size=S`. `module` and `artifact`
+  are recorded too, if set.
+
+`atrium records --json` prints one object for each attempt, with tokens, commit
+size, the result of the attempt before it, and the fields above. `--path` prints
+where the file is: one per project, in atrium's state folder, readable by you
+alone. Delete it to start over.
+
+**What is counted.** An item's cost is all its agent spent since the last item it
+finished, subagents included, so nothing is counted twice and a respawn or
+`atrium recover` does not start it again. What follows from that:
+
+- An agent with two items open at once has the cost of both on whichever it
+  finishes first; `also_open` in the JSON says so.
+- What an agent spends after it said it was done goes to its next item.
+- A lead that gives a review its word itself has its leading since its last record
+  in that review.
+- Ended by a crash and never recovered, a session has no `on no item` figures.
+- Minutes run from when the agent took the item up to when it said it was done,
+  waiting for you included.
+- Only claude agents' cost is known. A model atrium has no price for, or an agent
+  that is not claude, reads `unknown`.
+
+**What is in it:** the item's name and the fields above, the agent's name, the
+commit id, and the figures. No prompts, code, file names or commit messages. Nothing is sent anywhere. The
+agents run as your user and could edit the file.
 
 ## Designate a lead
 

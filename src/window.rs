@@ -24,11 +24,17 @@ pub(crate) struct Pane {
     /// splitting the overloaded "idle" into busy vs. genuinely-stale. Monotonic so
     /// an NTP step can't make idle jump or go negative. Initialized at spawn.
     pub(crate) last_activity: std::time::Instant,
+    /// How many keys `ctl press` has put in here, and when it put the last.
+    pub(crate) pressed: Option<(u64, std::time::Instant)>,
     /// Unsent human input in this pane's prompt, inferred from forwarded keys. A
     /// queued `ctl send` waits while it holds, so a delivery is never spliced
     /// onto — and submitted with — what the human is typing.
     pub(crate) draft: atrium::deliver::Draft,
     pub(crate) exited: bool,
+    /// When the loop first saw this pane's child gone with its output not yet
+    /// ended: the pane waits out [`crate::loop_phases::EXIT_DRAIN_GRACE`] from
+    /// here for its last bytes. `None` while the child runs.
+    pub(crate) exit_seen: Option<std::time::Instant>,
     /// The session id atrium injected via `--session-id` when this pane is an
     /// agent it launched (§3.3). `None` for shells and agents atrium did not
     /// bind. The binder maps this to the pane's live `agsess::Status`.
@@ -81,6 +87,9 @@ pub(crate) struct Pane {
     ///
     /// Checked before the depth cap and the trust ceiling, not instead of them.
     pub(crate) can_spawn: bool,
+    /// A session meant to be forked: its mod's system prompt names no pane.
+    /// Set by `ctl spawn --shared` or a fleet agent's `shared`.
+    pub(crate) shared: bool,
     /// True once the pane's process has produced any output. Until then, a
     /// *passthrough* (single/zoomed) pane shows the animated startup splash
     /// instead of a blank screen (the tiled path uses a per-pane blank check in

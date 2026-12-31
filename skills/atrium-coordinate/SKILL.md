@@ -55,7 +55,8 @@ on-disk state; concurrency; and anything its own tests cannot exercise. Items
 like that always get their own review, even when small.
 
 Record the size and why on the board, so a wrong size shows:
-`atrium ctl board set <item> size=M why="3 files, new ctl verb"`. Tell every
+`atrium ctl board set <item> kind=feature size=M why="3 files, new ctl verb"`
+(`kind`: feature, fix, test, docs, refactor; `atrium records` compares models by it). Tell every
 teammate: if the item turns out bigger than sized, stop, checkpoint what is done,
 and `bus pub <topic> --decision --to lead item=<item> msg="bigger than M: <why>"`
 so you can re-split it. Do not push on.
@@ -74,6 +75,16 @@ Put this in every build brief. Done means all four:
    session reads `git show <sha>`, never the old conversation. `git show` works
    from any worktree of the repo.
 2. **The board:** `atrium ctl board set <item> status=DONE commit=<sha> review=pending open="<one line, or empty>"`.
+   In a fleet with a `done_check` the item then reads `CHECKING`: atrium runs the
+   check on that commit and sets `DONE` or `CHECK-FAILED` itself. Go by the board,
+   not by a teammate's "done" on the bus, and reap the teammate only once it
+   reads `DONE`: a failure is typed into its pane for it to fix. Where the fleet
+   sets `merge_into`, `DONE` also means atrium merged it into that branch: do not
+   merge items yourself, never check that branch out (nothing lands while somebody
+   is on it), and have each builder run `git merge <branch>` in its worktree before
+   it starts another item. With `wait_for_review` the item reads `IN-REVIEW` first,
+   and you are told: that is when to spawn its reviewer, and the builder can be
+   reaped.
 3. **Reasoning that must outlive the session** (a rejected approach, a hazard,
    a known limit) goes where it survives. If the repo has `.rationale/`, record it
    as a `rat` node anchored to the code:
@@ -92,8 +103,11 @@ brief, the commit sha, and this job: check the change against the brief, not
 against the builder's account of it. Read `git show <sha>` and run the tests the
 change touches. Where `.rationale/` exists, also read `rat context <changed files>`
 and run `rat check`. Do not edit anything. Finish with
-`board set <item> review=pass`, or `review=fail findings="<short>"` plus the full
-findings in a file named on the board.
+`board set <item> review=pass commit=<sha>`, or
+`review=fail commit=<sha> findings="<short>"` plus the full findings in a file named
+on the board. In a fleet with `wait_for_review` that pass is what merges the item:
+the commit is required, whoever set the item `DONE` cannot give it, and what to read
+is `git diff <branch>...<sha>`, all that would land.
 
 On a fail, spawn a **fresh fixer** with the original brief and the findings, then
 a fresh review. The builder's session is gone; keep it gone.
@@ -205,6 +219,11 @@ With the mod, a teammate also reports its last answer: `atrium ctl answer <role>
 reads it, and `atrium ctl wait <role> --for answer` waits for a new one. Prefer
 the bus wake and the board for checkpoints; use `wait` when you genuinely have
 nothing else to do until one teammate finishes.
+
+A teammate whose status is `waiting-approval` has stopped at a prompt that waits
+for a person. `atrium ctl screen <role>` shows it. You cannot answer it (`press`
+is an operator's): tell the human what is asked, with `bus pub work --decision`,
+and give the teammate's other work to somebody else meanwhile.
 
 A teammate's `bus pub` on a topic you subscribed to, or addressed `--to` you, is
 typed into your pane once you are idle, as one line starting `[atrium bus #` —

@@ -361,7 +361,11 @@ fn next_and_prev_window_wrap_and_route_input() {
     p.write(set_var_cmd("one").as_bytes()).unwrap();
     p.write(b"\x01c").unwrap();
     let out = read_until(&mut p, two, Duration::from_secs(15));
-    assert!(contains(&out, two), "no second window after Ctrl+A c");
+    assert!(
+        contains(&out, two),
+        "no second window after Ctrl+A c: {:?}",
+        String::from_utf8_lossy(&out)
+    );
     p.write(set_var_cmd("two").as_bytes()).unwrap();
 
     p.write(b"\x01n").unwrap(); // from window 2, next wraps to window 1

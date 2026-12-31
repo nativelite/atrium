@@ -802,6 +802,8 @@ pub struct SessionView {
     pub first_seen_ms: u64,
     pub last_ts_ms: Option<u64>,
     pub last_action: String,
+    /// The transcript file.
+    pub path: std::path::PathBuf,
 }
 
 impl From<&agsess::AgentSession> for SessionView {
@@ -815,6 +817,7 @@ impl From<&agsess::AgentSession> for SessionView {
             first_seen_ms: s.first_seen_ms,
             last_ts_ms: s.last_ts_ms,
             last_action: s.last_action.clone(),
+            path: s.path.clone(),
         }
     }
 }
@@ -975,6 +978,57 @@ impl AgentState {
     pub fn sessions(&self) -> Vec<&SessionView> {
         self.sessions.iter().collect()
     }
+
+    /// The session's transcript file, once it is known.
+    pub fn transcript_for(&self, session_id: &str) -> Option<&std::path::Path> {
+        Some(&self.sessions[*self.by_id.get(session_id)?].path)
+    }
+
+    /// Does the session's transcript end at an interrupted turn? Its inferred
+    /// status goes on saying `working` then.
+    pub fn cut_short(&self, session_id: Option<&str>) -> bool {
+        session_id
+            .and_then(|id| self.transcript_for(id))
+            .and_then(|path| tail(path, 64 * 1024).ok())
+            .is_some_and(|text| crate::stuck::cut_short(&text))
+    }
+
+    /// How many tokens the session's conversation holds, read from the end of
+    /// its transcript. `None` when it is not known: no transcript yet, or no
+    /// response within the part read.
+    pub fn context_tokens_for(&self, session_id: Option<&str>) -> Option<u64> {
+        let path = self.transcript_for(session_id?)?;
+        // Read on the run loop, at every report of a shared pane: start with a
+        // little of the end, where the last response nearly always is, and read
+        // more only when it is not in it.
+        let len = std::fs::metadata(path).ok()?.len();
+        let mut max = CONTEXT_TAIL_FIRST;
+        loop {
+            let found = crate::cost::context_tokens(&tail(path, max).ok()?);
+            if found.is_some() || max >= CONTEXT_TAIL || max >= len {
+                return found;
+            }
+            max = (max * 8).min(CONTEXT_TAIL);
+        }
+    }
+}
+
+/// How much of a transcript's end is read first for its last response.
+const CONTEXT_TAIL_FIRST: u64 = 64 * 1024;
+
+/// How much of a transcript's end is searched for its last response. One line
+/// after it can be a large tool result (images reach about 3 MiB).
+const CONTEXT_TAIL: u64 = 4 * 1024 * 1024;
+
+/// The last `max` bytes of a file, as text.
+fn tail(path: &std::path::Path, max: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(max)))?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The vendor worlds, refreshed on a thread of their own.
@@ -2230,6 +2284,7 @@ mod snapshot_tests {
             first_seen_ms: 0,
             last_ts_ms: None,
             last_action: String::new(),
+            path: Default::default(),
         }
     }
 

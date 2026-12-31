@@ -40,6 +40,7 @@ impl RunState<'_> {
                     active: &mut self.active,
                 },
                 &self.launch,
+                &mut self.mods.budget,
                 Ui {
                     rows: self.rows,
                     cols: self.cols,
@@ -103,6 +104,7 @@ impl RunState<'_> {
                     active: &mut self.active,
                 },
                 &self.launch,
+                &mut self.mods.budget,
                 Ui {
                     rows: self.rows,
                     cols: self.cols,

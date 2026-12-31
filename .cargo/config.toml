@@ -1,7 +1,9 @@
 # Environment for processes cargo runs from this repo — test binaries, the atrium
 # sessions the e2e tests spawn through them, and `cargo run`. So a `cargo run`
 # session also keeps its snapshots under target/ and makes no resume offer; an
-# installed atrium (`cargo install` runs nothing) sees none of this.
+# installed atrium (`cargo install` runs nothing) sees none of this. None of it
+# replaces what is already set, as in an atrium pane: `src/test_plain_env.rs` sets
+# the same again for the tests.
 
 [env]
 # e2e tests start real atrium sessions, and each one saves a real session

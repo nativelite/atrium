@@ -22,12 +22,14 @@ pub mod audit;
 pub mod bar;
 pub mod bind;
 pub mod bridge;
+pub mod budget;
 pub mod buildpool;
 pub mod cgroup;
 pub mod claude_teams;
 pub mod codex_hooks;
 pub mod config;
 pub mod context;
+pub mod cost;
 pub mod ctl;
 pub mod deliver;
 pub mod events;
@@ -47,7 +49,9 @@ pub mod modfiles;
 pub mod modstate;
 pub mod operator;
 pub mod orphan;
+pub mod proof;
 pub mod reap;
+pub mod records;
 pub mod resolve;
 pub mod resources;
 pub mod screen;
@@ -57,6 +61,7 @@ pub mod session_store;
 pub mod signals;
 pub mod spawn;
 pub mod status_hooks;
+pub mod stuck;
 pub mod templates;
 pub mod theme;
 pub mod tile;
@@ -69,3 +74,5 @@ pub mod worktree;
 
 #[cfg(test)]
 pub(crate) mod test_env;
+#[cfg(test)]
+mod test_plain_env;

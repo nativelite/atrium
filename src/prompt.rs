@@ -15,6 +15,7 @@ pub(crate) fn feed_prompt(
     bytes: &[u8],
     desk: Desk<'_>,
     launch: &Launch,
+    budget: &mut atrium::budget::Budget,
     ui: Ui<'_, impl std::io::Write>,
 ) -> KeyOutcome {
     let Ui {
@@ -32,7 +33,12 @@ pub(crate) fn feed_prompt(
         PromptEdit::Cancel => *line = None,
         PromptEdit::Submit => {
             let argv = split_cmdline(line.take().unwrap_or_default().trim());
-            if !argv.is_empty() {
+            // The one word that is atrium's own. Only here: every fleet agent holds
+            // a root pane's rights over `ctl`, and none may raise its own limit.
+            if argv.first().is_some_and(|a| a == "budget") {
+                let said = budget.command(&argv[1..]).unwrap_or_else(|e| e);
+                *flash = Some((said, Instant::now()));
+            } else if !argv.is_empty() {
                 match open_window(
                     desk,
                     &argv,

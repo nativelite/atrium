@@ -108,6 +108,61 @@ fn a_quit_closes_the_session_and_a_kill_leaves_it_offerable() {
     let _ = std::fs::remove_dir_all(project.parent().unwrap());
 }
 
+/// What went wrong before the loop starts is in the bar, each thing once: an
+/// identity that does not resolve and a ctl endpoint that cannot be bound, in a
+/// fleet and in the same fleet recovered (#28).
+#[cfg(unix)]
+#[test]
+fn a_launchs_warnings_reach_the_bar_of_a_fleet_and_of_a_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, state) = scratch("warnings");
+    // Only an agent's identity is looked up, so a shell will not do.
+    let claude = state.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        project.join("atrium.fleet.json"),
+        format!(
+            r#"{{"fleets":{{"t":{{"allow_ctl":true,"identity":"no-such-id",
+                "agents":[{{"name":"one","cmd":[{claude:?}]}}]}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let mut env = hermetic_env(&state);
+    env.push(("HOME".into(), state.display().to_string()));
+    env.push(("ATRIUM_STATE_DIR".into(), state.display().to_string()));
+    // The endpoint goes in the temporary directory, and there is none.
+    env.push(("TMPDIR".into(), state.join("none").display().to_string()));
+    for args in [&["fleet", "up", "t"][..], &["recover"]] {
+        let exe = env!("CARGO_BIN_EXE_atrium");
+        let cwd = project.to_string_lossy();
+        let mut p = pty::Pty::spawn_full(exe, args, 24, 240, &env, Some(&cwd)).unwrap();
+        let pid = p.pid();
+        if args == ["recover"] {
+            read_until(&mut p, b"[Y/n]", Duration::from_secs(15));
+            p.write(b"\r").unwrap();
+        }
+        let out = read_until(&mut p, b"unresolved", Duration::from_secs(15));
+        let bar = [out, read_until(&mut p, b"\0", Duration::from_secs(1))].concat();
+        let shown = String::from_utf8_lossy(&strip_csi_bytes(&bar)).into_owned();
+        for note in ["ctl channel disabled", "identity \"no-such-id\" unresolved"] {
+            assert!(
+                contains_shown(&bar, note.as_bytes()),
+                "{args:?}: no {note:?} in {shown}"
+            );
+        }
+        assert!(
+            !contains_shown(&bar, "\u{B7} ctl channel disabled".as_bytes()),
+            "{args:?} says it twice: {shown}"
+        );
+        // Killed, so the next round has a session to recover.
+        let _ = session_of(&project, &state, pid, Duration::from_secs(15));
+        p.kill().unwrap();
+        let _ = wait_exit(&mut p, 15);
+    }
+    let _ = std::fs::remove_dir_all(project.parent().unwrap());
+}
+
 /// On unix a closed terminal window (SIGHUP) or a shutdown (SIGTERM) exits
 /// through atrium's normal teardown — the one a quit uses. It must still not be
 /// recorded as a decision to end the session, or every reboot would be forgotten.
@@ -157,6 +212,7 @@ fn a_crashed_session_is_offered_on_launch_and_declining_closes_it() {
             worktree: None,
             deny: vec!["git push".to_string()],
             can_spawn: false,
+            shared: false,
             depth: 0,
             parent_pane: None,
             mode: None,

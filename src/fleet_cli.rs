@@ -21,17 +21,26 @@ pub(crate) fn fleet_cmd(args: &[String]) -> ExitCode {
                 // Anything after the name is atrium's own meta-flags — `--allow-ctl`
                 // (so the fleet can coordinate over the control plane), `--trust
                 // <policy>`, `--max-depth`. Parsed with the shared parser, after
-                // `fleet up`'s own `--headless` / `--size` are taken out.
-                let (attachable, rest) = launch::take_attachable(&args[2..]);
-                let parsed = launch::take_headless_flags(&rest).and_then(|(headless, rest)| {
-                    launch::attachable_gate(attachable, headless.is_some())?;
-                    atrium::ctl::parse_flags(&rest).map(|flags| (headless, flags))
-                });
+                // `--ctl-socket` and `fleet up`'s own `--headless` / `--size` are
+                // taken out.
+                let parsed =
+                    atrium::ipc::take_own_socket_flag(&args[2..]).and_then(|(socket, rest)| {
+                        let (attachable, rest) = launch::take_attachable(&rest);
+                        let (headless, rest) = launch::take_headless_flags(&rest)?;
+                        launch::attachable_gate(attachable, headless.is_some())?;
+                        let flags = atrium::ctl::parse_flags(&rest)?;
+                        Ok((socket, attachable, headless, flags))
+                    });
                 match parsed {
-                    Ok((headless, (allow_ctl, max_depth, trust, rest))) if rest.is_empty() => {
+                    Ok((socket, attachable, headless, (allow_ctl, max_depth, trust, rest)))
+                        if rest.is_empty() =>
+                    {
+                        if let Some(address) = socket {
+                            atrium::ipc::set_socket_flag(address);
+                        }
                         up::fleet_up_on(name, allow_ctl, max_depth, trust, headless, attachable)
                     }
-                    Ok((_, (_, _, _, rest))) => {
+                    Ok((_, _, _, (_, _, _, rest))) => {
                         eprintln!("atrium fleet up: unexpected argument {:?}", rest[0]);
                         ExitCode::FAILURE
                     }

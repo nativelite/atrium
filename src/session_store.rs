@@ -545,6 +545,7 @@ mod tests {
                 worktree: None,
                 deny: Vec::new(),
                 can_spawn: false,
+                shared: false,
                 depth: 0,
                 parent_pane: None,
                 mode: None,

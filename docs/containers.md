@@ -42,10 +42,11 @@ ATRIUM_YES=1 atrium fleet up review-crew --headless --size 50x200
   unattended fleet tops out at `automode`.
 - The session ends when its last pane exits or on `SIGTERM`, `SIGINT` or
   `SIGHUP`, through the same teardown as an attached session, and exits 0
-  either way.
-- Make atrium the container's main process, or start it under `setsid`.
-  `nohup` alone does not protect it: atrium takes `SIGHUP` itself, to tear its
-  panes down.
+  either way. Headless, a `SIGHUP` that was ignored when atrium started
+  (`nohup`) stays ignored and does not end it. An attached session still ends
+  when its terminal closes.
+- Make atrium the container's main process, or start it under `setsid`, or
+  under `nohup` if a `SIGHUP` is all it has to survive.
 
 ## Inside an outer tmux
 

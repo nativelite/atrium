@@ -93,6 +93,243 @@ fn jstr(v: &str) -> String {
     Value::String(v.to_string()).to_string()
 }
 
+/// What a pane's mod reports counts against its own limit and its parent's; a
+/// spent limit refuses new agents to those it covers, a root pane included, and
+/// a paused pane is given nothing until the limit is raised.
+#[test]
+fn a_spent_budget_refuses_new_agents_and_holds_a_paused_pane() {
+    let mut fx = Fx::new();
+    let (lead, lead_token) = fx.agent_pane("lead", None);
+    let (dev, dev_token) = fx.agent_pane("dev", Some(lead));
+    let (_, other_token) = fx.agent_pane("other", None);
+    let ops = operators(&[]);
+    let spawn = r#""cmd":"spawn","argv":["claude","--dangerously-nothing"]"#;
+    let refusal = |v: &Value| v.to_string();
+    let cost = |usd: f64| format!(r#""cmd":"report","cost":{usd}"#);
+    fx.apply(&ops, &as_pane(&dev_token, &cost(500.0)));
+    let before = refusal(&fx.apply(&ops, &as_pane(&lead_token, spawn)));
+    assert!(before.contains("dangerously"), "off by default: {before}");
+
+    fx.mods
+        .budget
+        .book
+        .agents
+        .insert("lead".to_string(), 1000.0);
+    fx.mods.budget.book.stop_after_min = Some(0);
+    fx.apply(&ops, &as_pane(&dev_token, &cost(999.0)));
+    let near = refusal(&fx.apply(&ops, &as_pane(&lead_token, spawn)));
+    assert!(near.contains("dangerously"), "{near}");
+    fx.apply(&ops, &as_pane(&lead_token, &cost(1.0)));
+    for token in [&lead_token, &dev_token] {
+        // The dev pane may not spawn at all; the lead is refused for the money.
+        pane_by_agent_mut(&mut fx.windows, dev).unwrap().can_spawn = true;
+        let said = refusal(&fx.apply(&ops, &as_pane(token, spawn)));
+        assert!(
+            said.contains("lead has spent $1000 of its $1000 budget"),
+            "{said}"
+        );
+    }
+    let respawn = format!(r#""cmd":"respawn","target":"{dev}""#);
+    let said = refusal(&fx.apply(&ops, &as_pane(&lead_token, &respawn)));
+    assert!(said.contains("nothing is restarted"), "{said}");
+    let other = refusal(&fx.apply(&ops, &as_pane(&other_token, spawn)));
+    assert!(other.contains("dangerously"), "not the lead's: {other}");
+
+    let send = r#""cmd":"send","target":"dev","text":"go on""#;
+    fx.apply(&ops, &as_pane(&lead_token, send));
+    let names = chain(&fx.windows, dev);
+    assert_eq!(names, ["dev", "lead"]);
+    fx.mods.budget.watch(dev.0, &names, 1);
+    assert!(
+        inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty(),
+        "paused"
+    );
+    fx.mods.budget.book.agents.clear();
+    fx.mods.budget.watch(dev.0, &names, 2);
+    assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 1);
+}
+
+/// A pane paused as stuck is not woken by a teammate's news, only by a send,
+/// and the news comes along with it.
+#[test]
+fn a_stuck_pane_waits_for_direction_and_not_for_news() {
+    let mut fx = Fx::new();
+    let (lead, lead_token) = fx.agent_pane("lead", None);
+    let (dev, _) = fx.agent_pane("dev", Some(lead));
+    let ops = operators(&[]);
+    let news =
+        r#""cmd":"bus","op":"pub","topic":"work","create":true,"fields":{"to":"dev","msg":"hi"}"#;
+    let said = fx.apply(&ops, &as_pane(&lead_token, news));
+    assert!(ok(&said), "{said}");
+    fx.mods.waiting_for_direction.insert(dev.0);
+    assert!(inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty());
+    let send = r#""cmd":"send","target":"dev","text":"try the other file""#;
+    assert!(ok(&fx.apply(&ops, &as_pane(&lead_token, send))));
+    // Claude Code holds what a mod submits after an Esc: left to be typed.
+    fx.mods.interrupt(dev.0);
+    assert!(inbox_items(dev, &mut fx.pending, &mut fx.mods).is_empty());
+    fx.mods.waiting_for_direction.remove(&dev.0);
+    fx.mods.turn_begun(dev.0);
+    assert_eq!(inbox_items(dev, &mut fx.pending, &mut fx.mods).len(), 2);
+}
+
+/// With a `done_check`, no agent's word makes an item DONE, and one being
+/// checked is not handed to the next agent that asks for work.
+#[test]
+fn a_board_item_is_not_done_on_an_agents_word_and_is_kept_while_checked() {
+    let mut fx = Fx::new();
+    let (_, dev) = fx.agent_pane("dev", None);
+    let (_, other) = fx.agent_pane("other", None);
+    let ops = operators(&[]);
+    let set = |f: &str| format!(r#""cmd":"board","op":"set","key":"m1","fields":{{{f}}}"#);
+    let claim = r#""cmd":"board","op":"claim","key":"m1""#;
+    // Off, as ever.
+    assert!(ok(
+        &fx.apply(&ops, &as_pane(&dev, &set(r#""status":"DONE""#)))
+    ));
+    assert!(fx.board.del("m1"));
+    fx.mods.proof = atrium::proof::Proofs::new(Some(atrium::proof::Check {
+        command: "true".to_string(),
+        minutes: 1,
+        base: String::new(),
+        merge_into: None,
+        wait_for_review: false,
+    }));
+    for bad in [
+        r#""status":"DONE""#,
+        r#""status":"DONE","commit":"HEAD""#,
+        r#""status":"DONE","commit":"0123456789abcdef0123456789abcdef01234567""#,
+        r#""check":"passed""#,
+    ] {
+        let said = fx.apply(&ops, &as_pane(&dev, &set(bad)));
+        assert!(!ok(&said), "{bad}: {said}");
+    }
+    assert!(fx.board.get("m1").is_none(), "a refusal writes nothing");
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, claim))));
+    let sha = "a".repeat(40);
+    let done = [
+        ("status".to_string(), "DONE".to_string()),
+        ("commit".to_string(), sha.clone()),
+    ];
+    let whole = |_: &str| Ok(sha.clone());
+    let cur = fx.board.get("m1").cloned();
+    let fields = fx.mods.proof.set("m1", &done, cur.as_ref(), "dev", &whole);
+    fx.board.set("m1", &fields.unwrap(), Some("dev"), 1);
+    // Its lease ran out while the check ran: still not free.
+    fx.board.claim("m1", "dev", 0, 1);
+    let said = fx.apply(&ops, &as_pane(&other, claim)).to_string();
+    assert!(said.contains("checking it"), "{said}");
+    let ticket = fx.mods.proof.next().unwrap().ticket;
+    let pass = atrium::proof::Verdict {
+        passed: true,
+        how: String::new(),
+        last: String::new(),
+        ready: None,
+    };
+    let (_, fields) = fx.mods.proof.settle(ticket, &pass).unwrap();
+    fx.board.set("m1", &fields, Some("atrium"), 2);
+    // Claimed anew, it is open work again.
+    let said = fx.apply(&ops, &as_pane(&other, claim)).to_string();
+    let e = fx.board.get("m1").unwrap();
+    assert_eq!(
+        e.fields.get("status").map(String::as_str),
+        Some("WIP"),
+        "{said}"
+    );
+    assert!(!e.fields.contains_key("check") && e.claimed_by.as_deref() == Some("other"));
+    assert!(said.contains("WIP"), "{said}");
+}
+
+/// The board tells the task records who took an item up and who finished it.
+#[test]
+fn a_finished_board_item_is_put_on_record_when_that_is_on() {
+    let mut fx = Fx::new();
+    let (_, dev) = fx.agent_pane("dev", None);
+    let ops = operators(&[]);
+    let set = |f: &str| format!(r#""cmd":"board","op":"set","key":"m1","fields":{{{f}}}"#);
+    let done = set(r#""status":"DONE""#);
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, &done))));
+    assert!(fx.mods.records.take().is_empty(), "off");
+    assert!(fx.board.del("m1"));
+    let book = atrium::records::Book::new("r".to_string());
+    fx.mods.records = atrium::records::Recorder::new(Some(book));
+    fx.mods.records.seen("dev", "claude", None, 1);
+    let claim = r#""cmd":"board","op":"claim","key":"m1""#;
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, claim))));
+    assert!(ok(&fx.apply(&ops, &as_pane(&dev, &done))));
+    let claims = fx.mods.records.take().claims;
+    assert_eq!((claims.len(), claims[0].agent.as_str()), (1, "dev"));
+    // From the claim, not from when the pane was first seen.
+    assert!(claims[0].took_ms.unwrap() < 60_000);
+}
+
+/// A shared pane that outgrew what saves by being forked is remarked on once,
+/// at its prompt, to its parent; a small one, and one that is not shared, never.
+#[test]
+fn a_shared_pane_that_grows_too_large_is_said_once() {
+    let path = std::env::temp_dir().join(format!("atrium-large-{}.jsonl", std::process::id()));
+    let grow = |tokens: u64| {
+        let line = format!(
+            r#"{{"type":"assistant","message":{{"id":"m","usage":{{"cache_read_input_tokens":{tokens}}}}}}}"#
+        );
+        std::fs::write(&path, line).unwrap();
+    };
+    let mut fx = Fx::new();
+    let (lead, _) = fx.agent_pane("lead", None);
+    let (id, token) = fx.agent_pane("scout", Some(lead));
+    pane_by_agent_mut(&mut fx.windows, id).unwrap().session_id = Some("s-1".to_string());
+    fx.world = atrium::vendors::AgentState::from_views(vec![atrium::vendors::SessionView {
+        id: "s-1".to_string(),
+        vendor: agsess::Vendor::ClaudeCode,
+        status: agsess::Status::WaitingPrompt,
+        awaiting_tool: false,
+        cwd: None,
+        first_seen_ms: 0,
+        last_ts_ms: None,
+        last_action: String::new(),
+        path: path.clone(),
+    }]);
+    let hello = as_pane(&token, r#""cmd":"hello","mod":"0.3.0","caps":["status"]"#);
+    fx.apply(&operators(&[]), &hello);
+    let report = |fx: &mut Fx, status: &str| {
+        let body = format!(r#""cmd":"report","status":"{status}""#);
+        fx.apply(&operators(&[]), &as_pane(&token, &body));
+        fx.log()
+            .iter()
+            .filter(|e| e.to_string().contains("large-source"))
+            .count()
+    };
+
+    grow(90_000);
+    assert_eq!(report(&mut fx, "waiting-prompt"), 0, "not shared");
+    pane_by_agent_mut(&mut fx.windows, id).unwrap().shared = true;
+    grow(40_000);
+    assert_eq!(report(&mut fx, "waiting-prompt"), 0, "small");
+    grow(90_000);
+    assert_eq!(report(&mut fx, "working"), 0, "mid-turn");
+    assert_eq!(report(&mut fx, "waiting-prompt"), 1);
+    assert_eq!(report(&mut fx, "waiting-prompt"), 1, "once");
+    assert!(fx
+        .log()
+        .iter()
+        .any(|e| e.to_string().contains("tokens=90000")));
+    assert!(fx.flash.as_ref().is_some_and(|(t, _)| t.contains("90K")));
+    assert_eq!(fx.queued_for(lead), 1, "its parent is told");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn whoami_says_whether_the_pane_is_shared() {
+    let mut fx = Fx::new();
+    let (id, token) = fx.agent_pane("scout", None);
+    let body = as_pane(&token, r#""cmd":"whoami""#);
+    let v = fx.apply(&operators(&[]), &body);
+    assert_eq!(v.get("shared"), Some(&Value::Bool(false)), "{v}");
+    pane_by_agent_mut(&mut fx.windows, id).unwrap().shared = true;
+    let v = fx.apply(&operators(&[]), &body);
+    assert_eq!(v.get("shared"), Some(&Value::Bool(true)), "{v}");
+}
+
 const HOLD: &str = r#""cmd":"spawn","hold":true,"window":false,"focus":false"#;
 
 /// A placeholder for the pane holding `token`; its id.

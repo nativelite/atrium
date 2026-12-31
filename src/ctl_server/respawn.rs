@@ -2,7 +2,8 @@
 
 use super::dispatch::{scope_denied, CtlSession};
 use super::panes::{
-    ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, pane_by_agent_mut, role_holder,
+    chain, ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, pane_by_agent_mut,
+    role_holder,
 };
 use super::sends::{repoint_parents, retarget_sends};
 use super::spawn::{pin_to_path, worktree_spawn_params};
@@ -49,11 +50,19 @@ pub(crate) fn respawn(
              (`respawn-pane`, through atrium's tmux shim) or killed, not respawned"
         ));
     }
+    // A relaunch would be a fresh grace before the pause.
+    if cx.mods.budget.book.stop_after_min.is_some() {
+        if let Some(why) = cx.mods.budget.reached(&chain(windows, id)) {
+            return ctl::reply_err(&format!(
+                "{why}: nothing is restarted until the human raises it (Ctrl+A : budget <dollars>)"
+            ));
+        }
+    }
     // The new process's mod will say hello again; nothing the old one
     // reported (its status, its answer) belongs to the relaunch.
     cx.mods.forget(id.0);
     // Capture the info we need before mutating the pane.
-    let (pane_slot_id, cmd, identity_name, deny, mode, context_env, place) = {
+    let (pane_slot_id, cmd, identity_name, deny, mode, context_env, place, shared) = {
         let Some(p) = pane_by_agent(windows, id) else {
             return ctl::reply_err("respawn: target pane not found");
         };
@@ -65,6 +74,7 @@ pub(crate) fn respawn(
             p.mode,
             p.context_env.clone(),
             (p.cwd.clone(), p.norms.clone(), p.worktree.clone()),
+            p.shared,
         )
     };
     // Where the new process runs. A named worktree is created (idempotent)
@@ -75,7 +85,8 @@ pub(crate) fn respawn(
         Some(name) => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             match worktree_spawn_params(&cwd, Some(name)) {
-                Ok((c, n)) => (c, n, Some(name.to_string())),
+                // A shared pane's forks would inherit norms naming one worktree.
+                Ok((c, n)) => (c, n.filter(|_| !shared), Some(name.to_string())),
                 Err(e) => return ctl::reply_err(&format!("spawn failed: {e}")),
             }
         }
@@ -137,6 +148,7 @@ pub(crate) fn respawn(
     p.term = new_pane.term;
     p.filter = new_pane.filter;
     p.exited = false;
+    p.exit_seen = None;
     p.session_id = new_pane.session_id.clone();
     p.launch_ms = new_pane.launch_ms;
     p.cwd = new_pane.cwd;
@@ -617,6 +629,7 @@ pub(crate) fn teammate(
     p.filter = new_pane.filter;
     p.title = new_pane.title;
     p.exited = false;
+    p.exit_seen = None;
     p.session_id = new_pane.session_id;
     p.launch_ms = new_pane.launch_ms;
     p.cwd = new_pane.cwd;

@@ -240,6 +240,24 @@ fn role_style(role: &Role) -> Style {
 /// visible text is exactly [`bar_text`]'s (same truncation/padding); only color
 /// escapes differ, and escapes never count toward the `cols` budget.
 pub fn bar_paint(panes: &[PaneInfo], row: u16, cols: usize, note: &str) -> String {
+    bar_paint_spend(None, panes, row, cols, note)
+}
+
+/// [`bar_paint`], with what was spent right after the brand when a budget is
+/// set, amber from 80% of a limit on.
+pub fn bar_paint_spend(
+    spend: Option<&(String, bool)>,
+    panes: &[PaneInfo],
+    row: u16,
+    cols: usize,
+    note: &str,
+) -> String {
+    let mut segs = bar_segments(panes, note);
+    if let Some((text, near)) = spend {
+        let role = if *near { Role::Note(true) } else { Role::Keys };
+        let text = format!("| {text} ");
+        segs.insert(1, Segment { text, role });
+    }
     let base = Style {
         fg: crate::theme::BAR_FG,
         bg: crate::theme::BAR_BG,
@@ -248,7 +266,7 @@ pub fn bar_paint(panes: &[PaneInfo], row: u16, cols: usize, note: &str) -> Strin
     let base_sgr = base.sgr();
     let mut body = String::new();
     let mut used = 0usize; // visible columns emitted so far
-    for seg in bar_segments(panes, note) {
+    for seg in segs {
         if used >= cols {
             break;
         }
@@ -324,6 +342,19 @@ mod tests {
         assert_eq!(Attention::from_facts(false, true, true), Waiting);
         assert_eq!(Attention::from_facts(false, false, true), Activity);
         assert_eq!(Attention::from_facts(false, false, false), Idle);
+    }
+
+    #[test]
+    fn the_spend_follows_the_brand_and_is_absent_without_a_budget() {
+        let panes = [pane("a", true, false)];
+        let spend = ("$1.20/$40".to_string(), false);
+        let with = strip(&bar_paint_spend(Some(&spend), &panes, 1, 60, ""));
+        assert!(with.starts_with(" atrium | $1.20/$40 | 1:a"), "{with}");
+        assert_eq!(with.chars().count(), 60);
+        assert_eq!(
+            bar_paint_spend(None, &panes, 1, 60, ""),
+            bar_paint(&panes, 1, 60, "")
+        );
     }
 
     #[test]

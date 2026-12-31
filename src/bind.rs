@@ -161,7 +161,14 @@ pub fn session_id_for(command: &[String]) -> Option<String> {
     if !is_claude_stem(&stem) {
         return None;
     }
-    if has_user_session_arg(&command[1..]) {
+    // A fork is a new session: claude takes `--session-id` beside
+    // `--resume` when `--fork-session` is there, so the fork gets its own.
+    let args = &command[1..];
+    let forks = args.iter().any(|a| a == "--fork-session")
+        && !args
+            .iter()
+            .any(|a| a == "--session-id" || a.starts_with("--session-id="));
+    if has_user_session_arg(args) && !forks {
         return None;
     }
     Some(crate::uid::v4())
@@ -269,6 +276,20 @@ mod tests {
 
     fn cmd(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_fork_gets_its_own_session_id() {
+        let fork = ["claude", "--resume", "abc", "--fork-session"];
+        assert!(session_id_for(&cmd(&fork)).is_some());
+        let named = [
+            "claude",
+            "--resume",
+            "abc",
+            "--fork-session",
+            "--session-id=x",
+        ];
+        assert_eq!(session_id_for(&cmd(&named)), None);
     }
 
     #[test]

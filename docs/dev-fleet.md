@@ -111,22 +111,13 @@ error: failed to get `nativelite-abus` as a dependency of package `atrium`
   failed to read Cargo.toml: No such file or directory (os error 3)
 ```
 
-**The fix: auto junction beside the fleet directory.** When the `seed` worker's
-patch lands, `atrium fleet up` will detect the Cargo path dependencies and
-automatically create a junction (Windows) or symlink (Unix) for each one at the
-fleet-directory level — beside all the worktrees, where every `../dep` relative
-path resolves correctly. No config key is needed: the mechanism is driven by
-reading the `Cargo.toml` in the repo, not by listing deps manually.
-
-Until that patch is integrated, the same effect can be achieved manually:
-
-```
-# Windows — run once after 'atrium fleet up', before starting work
-cd ../.atrium-worktrees/atrium-dev
-mklink /J abus D:\projects\nativelite\repos\abus
-mklink /J pty-rs D:\projects\nativelite\repos\pty-rs
-# … one per sibling dep
-```
+**atrium links them for you.** For each worktree it makes, and for each checkout
+a [`done_check`](fleets.md#proven-done) runs in, atrium reads the `Cargo.toml` in
+the repo and puts a junction (Windows) or symlink (Unix) for every `../dep` it
+names beside the worktrees, where the relative path resolves. It does the same
+for what those crates need themselves (`akey` needs `../cred-rs`), since Cargo
+looks for that beside the link and not beside the real crate. No config key is
+needed.
 
 Build caches are **not** junctioned — they can be shared via the
 `CARGO_TARGET_DIR` env var set on agents that want it, or left isolated so each
