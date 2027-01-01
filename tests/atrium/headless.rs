@@ -317,6 +317,29 @@ fn a_headless_fleet_runs_with_no_terminal_and_ends_on_its_last_panes_exit() {
     assert!(endpoint_gone(pid), "the ctl endpoint outlived its session");
 }
 
+/// `--ctl-socket` after the fleet's name binds the session's control plane
+/// there, among `fleet up`'s own flags.
+#[cfg(unix)]
+#[test]
+fn fleet_up_binds_the_ctl_socket_named_after_the_fleet() {
+    let mut lab = Lab::new("socket", r#""allow_ctl": true,"#);
+    // In `/tmp`: a socket address has to stay short.
+    let socket = format!("/tmp/atrium-fleet-sock-{}.sock", std::process::id());
+    let cmd = lab.command(&["fleet", "up", "test", "--ctl-socket", &socket, "--headless"]);
+    lab.start(cmd);
+    assert!(
+        wait_for_file(std::path::Path::new(&socket), 20),
+        "nothing bound at {socket}; stderr: {}",
+        lab.stderr()
+    );
+    for name in ["up-one", "up-two"] {
+        assert!(wait_for_file(&lab.dir.join(name), 20), "{name} never ran");
+    }
+    lab.touch("stop-one");
+    lab.touch("stop-two");
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+}
+
 /// With nobody to reach it, a headless session is refused before anything
 /// starts: the reason on stderr, a failure exit, and no pane ever ran.
 #[test]
@@ -434,6 +457,84 @@ fn sigterm_ends_a_headless_fleet_through_the_teardown() {
     assert!(lab.stdout().is_empty());
 }
 
+/// Start a headless fleet with `SIGHUP` ignored (as `nohup` leaves it) or at
+/// its default, whatever the test run itself inherited. The session, and the
+/// pid of the program in pane `one`.
+#[cfg(unix)]
+fn start_with_sighup(tag: &str, ignored: bool) -> (Lab, u32, i32) {
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    const SIGHUP: i32 = 1;
+    let mut lab = Lab::new(tag, r#""allow_ctl": true,"#);
+    let mut cmd = lab.command(&["fleet", "up", "test", "--headless"]);
+    let handler = usize::from(ignored); // SIG_IGN is 1, SIG_DFL 0.
+                                        // SAFETY: `signal` is async-signal-safe; it runs in the forked child.
+    unsafe {
+        cmd.pre_exec(move || {
+            signal(SIGHUP, handler);
+            Ok(())
+        });
+    }
+    let pid = lab.start(cmd);
+    list_until(&mut lab, pid, "both panes", |r| {
+        has_role(r, "one") && has_role(r, "two")
+    });
+    let path = lab.dir.join("up-one");
+    let end = Instant::now() + Duration::from_secs(20);
+    let pane = loop {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Ok(pane) = text.trim().parse::<i32>() {
+            break pane;
+        }
+        assert!(Instant::now() < end, "pane one holds no pid: {text:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (lab, pid, pane)
+}
+
+#[cfg(unix)]
+fn hang_up(pid: i32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGHUP: i32 = 1;
+    // SAFETY: a signal to a process this test started.
+    assert_eq!(unsafe { kill(pid, SIGHUP) }, 0);
+}
+
+/// Under `nohup` a headless session outlives a `SIGHUP`. Its panes do not
+/// inherit the ignored signal: one that is hung up still ends.
+#[cfg(unix)]
+#[test]
+fn a_sighup_ignored_at_start_does_not_end_a_headless_fleet() {
+    let (mut lab, pid, pane) = start_with_sighup("nohup", true);
+    hang_up(pid as i32);
+    // Long enough for the event loop to have seen it and torn down.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(lab.running(), "SIGHUP ended it; stderr: {}", lab.stderr());
+    let (ok, reply) = ctl(pid, &["list"]);
+    assert!(ok && has_role(&reply, "one"), "{reply}");
+
+    hang_up(pane);
+    list_until(&mut lab, pid, "pane one gone", |r| {
+        !has_role(r, "one") && has_role(r, "two")
+    });
+    lab.touch("stop-two");
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+}
+
+/// And without `nohup` a `SIGHUP` still ends it through the teardown.
+#[cfg(unix)]
+#[test]
+fn sighup_ends_a_headless_fleet_through_the_teardown() {
+    let (mut lab, pid, _) = start_with_sighup("hup", false);
+    hang_up(pid as i32);
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+    assert!(endpoint_gone(pid), "the ctl socket file was left behind");
+}
+
 /// Ctrl+Break in a headless session's console ends it through the teardown
 /// rather than where it stands: a success exit (the default handler's is
 /// `STATUS_CONTROL_C_EXIT`), both panes' programs gone, the endpoint gone.
@@ -493,4 +594,143 @@ fn ctrl_break_ends_a_headless_fleet_through_the_teardown() {
     // exiting, a dead one cannot take the marker away.
     lab.touch("stop-one");
     lab.touch("stop-two");
+}
+
+/// An agent that stops for permission with no terminal to show it on: an operator
+/// reads the prompt and answers it, and the answer is not taken for the next one.
+#[cfg(unix)]
+#[test]
+fn an_operator_answers_an_agents_prompt_in_a_headless_fleet() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = Lab::new("press", "");
+    let file = |name: &str, text: String, mode: u32| {
+        let path = lab.dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    // Two prompts, one after the other; each key it reads is kept.
+    let claude = file(
+        "claude",
+        "#!/bin/sh\nd=$(dirname \"$0\")\n\"$ATRIUM_TEST_EXE\" ctl report status=working\nstty -icanon -echo\nfor what in 'Run ls?' 'Run rm?'; do\n\
+         printf '\\033[2J\\033[H%s\\n 1. Yes\\n 2. No\\n\\n Esc to cancel\\n' \"$what\"\n\
+         dd bs=1 count=1 2>/dev/null >> \"$d/keys\"\ndone\n"
+            .to_string(),
+        0o755,
+    );
+    let token = "0123456789abcdef0123456789abcdef";
+    let ops = file(
+        "ops.json",
+        format!(
+            r#"{{"operators":[{{"name":"desk","token":"{token}","verbs":["screen","press"]}}]}}"#
+        ),
+        0o600,
+    );
+    let agents = format!(r#"[{{"name":"dev","cmd":[{claude:?}]}}]"#);
+    let fleet = format!(
+        r#"{{"fleets":{{"test":{{"allow_ctl":true,"trust":"automode","agents":{agents}}}}}}}"#
+    );
+    file("atrium.fleet.json", fleet, 0o644);
+    let mut cmd = lab.command(&[
+        "--operator-token-file",
+        &ops,
+        "fleet",
+        "up",
+        "test",
+        "--headless",
+    ]);
+    cmd.env("ATRIUM_TEST_EXE", env!("CARGO_BIN_EXE_atrium"));
+    let pid = lab.start(cmd);
+    let desk = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_atrium"))
+            .args(["ctl", "--operator-token-file", &ops])
+            .args(args)
+            .env("ATRIUM_CTL", atrium::ipc::address_for(pid))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let seen_when = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let shown = desk(&["screen", "dev"]);
+            if shown.contains(what) && shown.contains("Esc to cancel") {
+                let name = shown.rsplit("seen ").next().unwrap().trim();
+                return name.trim_end_matches(']').to_string();
+            }
+            assert!(Instant::now() < end, "never {what}: {shown}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let first = seen_when("Run ls?");
+    // In auto mode nothing need have said so: that it is on screen is enough.
+    let status = desk(&["status", "dev"]);
+    assert!(status.contains("waiting-approval"), "{status}");
+    let v = desk(&["press", "dev", "1", "--seen", &first]);
+    assert!(v.contains(r#""pressed":"1""#), "{v}");
+    let second = seen_when("Run rm?");
+    std::thread::sleep(Duration::from_millis(1_100));
+    let v = desk(&["press", "dev", "1", "--seen", &first]);
+    assert!(v.contains("no longer shows"), "{v}");
+    let v = desk(&["press", "dev", "2", "--seen", &second]);
+    assert!(v.contains(r#""pressed":"2""#), "{v}");
+    assert_eq!(lab.wait_exit(30), 0, "stderr: {}", lab.stderr());
+    let keys = std::fs::read_to_string(lab.dir.join("keys")).unwrap();
+    assert_eq!(keys, "12");
+}
+
+/// `merge_into`: an agent's finished commit is on the branch, checked together
+/// with what was there, and the folder the human works in is as it was.
+#[cfg(unix)]
+#[test]
+fn finished_work_lands_on_the_branch_a_fleet_merges_into() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = Lab::new("merge", "");
+    let dir = lab.dir.clone();
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&dir).args(who).args(args);
+        let out = git.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
+    };
+    // In a worktree of its own it adds a file, says so, and stays until it landed.
+    let agent = lab.dir.join("claude");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\ncase \"$*\" in *--version* | *--help*) exit ;; esac\n\
+         echo x > work\ngit add work\n\
+         git -c user.name=t -c user.email=t@example.invalid commit -qm work\n\
+         \"$ATRIUM_TEST_EXE\" ctl board set m1 status=DONE commit=$(git rev-parse HEAD)\n\
+         until \"$ATRIUM_TEST_EXE\" ctl board get m1 | grep -q 'merged into team/next'; do\n\
+         sleep 0.2\ndone\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        lab.dir.join("atrium.fleet.json"),
+        format!(
+            r#"{{"fleets":{{"test":{{"allow_ctl":true,"worktree_base":"wt",
+                "done_check":"test -e work && test -e base","merge_into":"team/next",
+                "agents":[{{"name":"dev","worktree":"dev","cmd":[{agent:?}]}}]}}}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(lab.dir.join("base"), "").unwrap();
+    assert!(git(&["init", "-q"]).0 && git(&["add", "base"]).0);
+    assert!(git(&["commit", "-qm", "base"]).0);
+    let was = git(&["rev-parse", "HEAD"]);
+    let mut cmd = lab.command(&["fleet", "up", "test", "--headless"]);
+    cmd.env("ATRIUM_TEST_EXE", env!("CARGO_BIN_EXE_atrium"));
+    lab.start(cmd);
+    assert_eq!(lab.wait_exit(40), 0, "stderr: {}", lab.stderr());
+    let subject = git(&["show", "-s", "--format=%s", "team/next"]).1;
+    assert!(subject.starts_with("Merge m1 ("), "{subject}");
+    assert!(git(&["cat-file", "-e", "team/next:work"]).0);
+    assert_eq!(git(&["rev-parse", "HEAD"]), was);
+    assert!(!lab.dir.join("work").exists());
 }

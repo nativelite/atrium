@@ -41,7 +41,7 @@ impl Host<'_> {
     /// The size the session opens at, as `(rows, cols)`.
     pub(super) fn size(&self) -> (u16, u16) {
         match self {
-            Host::Attached(term) => term.size().unwrap_or((24, 80)),
+            Host::Attached(term) => super::resize::opening_size(term.size().ok()),
             Host::Headless { rows, cols } => (*rows, *cols),
             #[cfg(unix)]
             Host::Remote { rows, cols, .. } => (*rows, *cols),
@@ -214,6 +214,7 @@ impl Host<'_> {
 /// through the teardown. [`Host::arm`] does the same when the loop starts;
 /// arming twice installs once.
 pub(crate) fn arm_headless() {
+    atrium::signals::no_terminal();
     #[cfg(windows)]
     console::install();
 }

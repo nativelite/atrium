@@ -54,6 +54,9 @@ pub struct PaneRecord {
     /// that re-spawns at the spawn-path default hands it to panes that never had
     /// it.
     pub can_spawn: bool,
+    /// A pane meant to be forked, whose system prompt names no pane. Absent in
+    /// an older snapshot, which reads as false.
+    pub shared: bool,
     /// Depth in the ctl spawn tree (0 for a root pane). Restored so the
     /// `--max-depth` recursion guard resumes where it left off instead of
     /// counting from zero again.
@@ -119,6 +122,10 @@ pub struct PolicyRecord {
     pub build_jobs: Option<usize>,
     /// The session memory ceiling in MB (a fleet's `memory_mb`), if one was set.
     pub memory_mb: Option<u64>,
+    /// A fleet's `stuck_after` ([`crate::stuck`]), if one was set.
+    pub stuck_after: Option<usize>,
+    /// A fleet's `done_check` ([`crate::proof`]), if one was set.
+    pub done_check: Option<crate::proof::Check>,
     /// The session trust ceiling every pane is capped at.
     pub trust: Option<crate::ctl::TrustMode>,
     /// Was the ctl control plane bound for this session?
@@ -162,6 +169,10 @@ pub struct Snapshot {
     pub panes: Vec<PaneRecord>,
     /// The session policy to re-apply on recovery; `None` on a v1 snapshot.
     pub policy: Option<PolicyRecord>,
+    /// The budget and what was spent of it; `None` when none was ever set.
+    pub budget: Option<crate::budget::Book>,
+    /// The task records' place; `None` when nothing is recorded.
+    pub records: Option<crate::records::Book>,
     /// Ownership and lifecycle; empty on a v1 snapshot.
     pub meta: SessionMeta,
 }
@@ -179,6 +190,7 @@ pub struct PaneCapture {
     pub worktree: Option<String>,
     pub deny: Vec<String>,
     pub can_spawn: bool,
+    pub shared: bool,
     pub depth: usize,
     pub parent_pane: Option<usize>,
     pub mode: Option<crate::ctl::TrustMode>,
@@ -220,6 +232,7 @@ pub fn capture(
                 worktree: p.worktree,
                 deny: p.deny,
                 can_spawn: p.can_spawn,
+                shared: p.shared,
                 depth: p.depth,
                 parent_pane: p.parent_pane,
                 mode: p.mode,
@@ -229,6 +242,8 @@ pub fn capture(
             })
             .collect(),
         policy,
+        budget: crate::budget::session_book(),
+        records: crate::records::session(),
         meta: SessionMeta::default(),
     }
 }
@@ -283,6 +298,7 @@ fn pane_to_json(p: &PaneRecord) -> Value {
         ("worktree".to_string(), opt_str(p.worktree.as_deref())),
         ("deny".to_string(), str_array(&p.deny)),
         ("can_spawn".to_string(), Value::Bool(p.can_spawn)),
+        ("shared".to_string(), Value::Bool(p.shared)),
         ("depth".to_string(), num(p.depth)),
         ("parent_pane".to_string(), opt_num(p.parent_pane)),
         (
@@ -310,6 +326,13 @@ fn policy_to_json(p: &PolicyRecord) -> Value {
         ("deny".to_string(), str_array(&p.deny)),
         ("claude_aliases".to_string(), str_array(&p.claude_aliases)),
         ("build_jobs".to_string(), opt_num(p.build_jobs)),
+        ("stuck_after".to_string(), opt_num(p.stuck_after)),
+        (
+            "done_check".to_string(),
+            p.done_check
+                .as_ref()
+                .map_or(Value::Null, crate::proof::Check::to_json),
+        ),
         (
             "memory_mb".to_string(),
             p.memory_mb
@@ -358,6 +381,14 @@ fn snapshot_to_json(s: &Snapshot) -> Value {
         (
             "policy".to_string(),
             s.policy.as_ref().map(policy_to_json).unwrap_or(Value::Null),
+        ),
+        (
+            "budget".to_string(),
+            s.budget.as_ref().map_or(Value::Null, |b| b.to_json()),
+        ),
+        (
+            "records".to_string(),
+            s.records.as_ref().map_or(Value::Null, |r| r.to_json()),
         ),
         ("meta".to_string(), meta_to_json(&s.meta)),
     ])
@@ -530,6 +561,7 @@ fn pane_from_json(v: &Value) -> Option<PaneRecord> {
         worktree,
         deny: deny_list(get(o, "deny"))?,
         can_spawn,
+        shared: bool_or(get(o, "shared"), false),
         depth: usize_or(get(o, "depth"), 0),
         parent_pane: opt_usize(get(o, "parent_pane")),
         mode: pane_mode_of(get(o, "mode")),
@@ -583,6 +615,12 @@ fn policy_from_json(v: Option<&Value>) -> Option<Option<PolicyRecord>> {
         claude_aliases: deny_list(get(o, "claude_aliases"))?,
         build_jobs: opt_usize(get(o, "build_jobs")),
         memory_mb: opt_u64(get(o, "memory_mb")),
+        stuck_after: opt_usize(get(o, "stuck_after")).filter(|n| crate::stuck::AFTER.contains(n)),
+        // A guard: present but unreadable must not become "no check".
+        done_check: match get(o, "done_check") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(crate::proof::Check::from_json(v)?),
+        },
         trust: mode_of(get(o, "trust")),
         allow_ctl: bool_or(get(o, "allow_ctl"), false),
         max_depth: usize_or(get(o, "max_depth"), crate::ctl::DEFAULT_MAX_DEPTH),
@@ -625,6 +663,12 @@ fn snapshot_from_json(v: &Value) -> Option<Snapshot> {
         layout: LayoutRecord { ids, focus },
         panes,
         policy: policy_from_json(get(o, "policy"))?,
+        // Strict like `deny`: a damaged limit must not read as no limit.
+        budget: match get(o, "budget") {
+            None | Some(Value::Null) => None,
+            Some(b) => Some(crate::budget::Book::from_json(b)?),
+        },
+        records: get(o, "records").and_then(crate::records::Book::from_json),
         meta: meta_from_json(get(o, "meta")),
     })
 }
@@ -743,6 +787,7 @@ mod tests {
             worktree: None,
             deny: Vec::new(),
             can_spawn: true,
+            shared: false,
             depth: 0,
             parent_pane: None,
             mode: None,
@@ -758,6 +803,14 @@ mod tests {
             claude_aliases: vec!["claude2".to_string()],
             build_jobs: Some(10),
             memory_mb: Some(32768),
+            stuck_after: Some(5),
+            done_check: Some(crate::proof::Check {
+                command: "cargo test".to_string(),
+                minutes: 20,
+                base: "/w".to_string(),
+                merge_into: Some("next".to_string()),
+                wait_for_review: true,
+            }),
             trust: Some(crate::ctl::TrustMode::Auto),
             allow_ctl: true,
             max_depth: 6,
@@ -783,6 +836,7 @@ mod tests {
                 worktree: Some("/proj/.atrium-worktrees/lead".to_string()),
                 deny: vec!["git push".to_string()],
                 can_spawn: true,
+                shared: true,
                 depth: 0,
                 parent_pane: None,
                 mode: Some(crate::ctl::TrustMode::Auto),
@@ -800,6 +854,7 @@ mod tests {
                 worktree: None,
                 deny: Vec::new(),
                 can_spawn: true,
+                shared: false,
                 depth: 0,
                 parent_pane: None,
                 mode: None,
@@ -817,6 +872,7 @@ mod tests {
                 worktree: None,
                 deny: vec!["cargo test --workspace".to_string()],
                 can_spawn: false,
+                shared: false,
                 depth: 1,
                 parent_pane: Some(0),
                 mode: Some(crate::ctl::TrustMode::Edits),
@@ -834,6 +890,7 @@ mod tests {
                 worktree: Some("/proj/.atrium-worktrees/dev_2".to_string()),
                 deny: Vec::new(),
                 can_spawn: false,
+                shared: false,
                 depth: 2,
                 parent_pane: Some(2),
                 mode: None,
@@ -919,6 +976,27 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn a_shared_pane_round_trips_and_an_older_snapshot_reads_as_not_shared() {
+        let (ids, focus, panes) = sample_panes();
+        let snap = capture(ids, focus, panes, Some(sample_policy()));
+        let path =
+            std::env::temp_dir().join(format!("atrium_session_shared_{}.json", std::process::id()));
+        save(&path, &snap).expect("save must succeed");
+        let loaded = load(&path).expect("load must succeed");
+        assert!(loaded.panes[0].shared);
+        assert!(!loaded.panes[1].shared);
+
+        // What an atrium without the key wrote.
+        let text = std::fs::read_to_string(&path).expect("read back");
+        let older = text.replace("\"shared\"", "\"unknown_key\"");
+        assert_ne!(older, text);
+        std::fs::write(&path, older).expect("test setup write");
+        let loaded = load(&path).expect("an older snapshot still loads");
+        assert!(loaded.panes.iter().all(|p| !p.shared));
+        let _ = std::fs::remove_file(&path);
+    }
+
     // --- v2 policy + capabilities -----------------------------------------
 
     /// The whole point of the v2 block: a snapshot that records the session's
@@ -937,6 +1015,7 @@ mod tests {
         assert_eq!(pol.claude_aliases, vec!["claude2".to_string()]);
         assert_eq!(pol.build_jobs, Some(10));
         assert_eq!(pol.memory_mb, Some(32768));
+        assert_eq!(pol.stuck_after, Some(5));
         assert_eq!(pol.trust, Some(crate::ctl::TrustMode::Auto));
         assert!(pol.allow_ctl);
         assert_eq!(pol.max_depth, 6);

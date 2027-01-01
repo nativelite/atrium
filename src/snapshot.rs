@@ -23,6 +23,7 @@ fn capture_pane(p: &Pane, parent_pane: Option<usize>) -> atrium::session::PaneCa
         worktree: p.worktree.clone(),
         deny: p.deny.clone(),
         can_spawn: p.can_spawn,
+        shared: p.shared,
         depth: p.depth,
         parent_pane,
         mode: Some(p.mode),

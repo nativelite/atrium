@@ -1,7 +1,7 @@
 //! The `atrium ctl` client: argv to a request, send it, print the reply.
 
 use super::render::render_metrics;
-use super::render::{render_board, render_bus};
+use super::render::{render_board, render_bus, render_screen};
 use super::reply::{obj, s};
 use super::{
     parse_spawn_size, zero_sub_warning, TrustMode, ENV_ADDRESS, ENV_PANE, ENV_TOKEN, MAX_TTL_MS,
@@ -150,6 +150,10 @@ pub fn ctl_cmd(args: &[String]) -> ExitCode {
                         None => println!("{reply}"),
                     },
                     (Some("bus"), false) => match render_bus(&reply, color) {
+                        Some(view) => println!("{view}"),
+                        None => println!("{reply}"),
+                    },
+                    (Some("screen"), false) => match render_screen(&reply) {
                         Some(view) => println!("{view}"),
                         None => println!("{reply}"),
                     },
@@ -901,6 +905,27 @@ fn build_pairs(args: &[String], cred: Cred<'_>) -> Result<String, String> {
             let target = value_at(args, 1, "answer needs a target (pane id or role)")?;
             pairs.push(("target", Value::String(target.clone())));
         }
+        Some("screen") => {
+            pairs.push(("cmd", s("screen")));
+            let target = value_at(args, 1, "screen needs a target (pane id or role)")?;
+            if let Some(extra) = args.get(2) {
+                return Err(format!("screen: unexpected argument {extra:?}"));
+            }
+            pairs.push(("target", Value::String(target.clone())));
+        }
+        Some("press") => {
+            let how = "press takes <target> <key> --seen <what screen gave>";
+            let [_, target, key, flag, seen] = args else {
+                return Err(how.to_string());
+            };
+            if flag != "--seen" {
+                return Err(how.to_string());
+            }
+            pairs.push(("cmd", s("press")));
+            pairs.push(("target", s(target)));
+            pairs.push(("key", s(&key.to_ascii_lowercase())));
+            pairs.push(("seen", s(seen)));
+        }
         Some("ask") => {
             // `ctl_cmd` runs `ask` as a loop; this is the queueing request
             // it starts with: `ask <target> <question>` (already joined).
@@ -935,7 +960,7 @@ fn build_pairs(args: &[String], cred: Cred<'_>) -> Result<String, String> {
             return Err(
                 "needs a subcommand: spawn | list | send | status | kill | audit | board | bus | \
                  respawn | hello | report | whoami | answer | wait | inbox [--wait] | ask | \
-                 asked | who"
+                 asked | who | screen | press"
                     .to_string(),
             )
         }
@@ -955,6 +980,8 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
     let mut mode: Option<TrustMode> = None;
     let mut worktree: Option<String> = None;
     let mut hold = false;
+    let mut shared = false;
+    let mut fork_of: Option<String> = None;
     let mut saw_command = false;
     let mut argv: Vec<String> = Vec::new();
     let mut i = 1;
@@ -962,6 +989,10 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
         match args[i].as_str() {
             "--worktree" => {
                 worktree = Some(value_at(args, i + 1, "--worktree needs a name")?.clone());
+                i += 2;
+            }
+            "--fork-of" => {
+                fork_of = Some(value_at(args, i + 1, "--fork-of needs a pane id or role")?.clone());
                 i += 2;
             }
             "--mode" => {
@@ -1023,6 +1054,10 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
                 hold = true;
                 i += 1;
             }
+            "--shared" => {
+                shared = true;
+                i += 1;
+            }
             "--" => {
                 argv = args[i + 1..].to_vec();
                 saw_command = true;
@@ -1042,10 +1077,12 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
             || identity.is_some()
             || mode.is_some()
             || worktree.is_some()
+            || shared
+            || fork_of.is_some()
         {
             return Err(
-                "--hold is a placeholder: it takes no command, --role, --identity, --mode or \
-                 --worktree"
+                "--hold is a placeholder: it takes no command, --role, --identity, --mode, \
+                 --worktree, --shared or --fork-of"
                     .to_string(),
             );
         }
@@ -1064,6 +1101,12 @@ fn spawn_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
     }
     if let Some(w) = worktree {
         pairs.push(("worktree", Value::String(w)));
+    }
+    if shared {
+        pairs.push(("shared", Value::Bool(true)));
+    }
+    if let Some(t) = fork_of {
+        pairs.push(("fork_of", Value::String(t)));
     }
     pairs.push(("window", Value::Bool(new_window)));
     if !focus {
@@ -1186,7 +1229,7 @@ fn hello_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
     Ok(())
 }
 
-/// `report [status=<s>] [reason=<r>] [context=<pct>] [cost=<usd>] [turns=<n>] [answer=<text...>]
+/// `report [status=<s>] [reason=<r>] [context=<pct>] [cost=<usd> [since=<ms>]] [turns=<n>] [answer=<text...>]
 /// [doing=<caption>] [touched=<path>]... [ask=<id> reply=<text>]`
 /// — a pane's mod reporting about itself. Numbers are typed on the wire so the
 /// server never parses text it did not ask for. `touched` may repeat: one
@@ -1267,9 +1310,18 @@ fn report_req(args: &[String], pairs: &mut Pairs) -> Result<(), String> {
                     })?;
                 pairs.push(("cost", Value::Number(Number::Float(c))));
             }
+            // When the engine's count of that cost began, in ms since the
+            // epoch (`Budget::reported`).
+            "since" => {
+                let n = parse_whole(&val)
+                    .map_err(|()| format!("report: since must be a whole number, got {val:?}"))?
+                    .and_then(|n| i64::try_from(n).ok())
+                    .ok_or_else(|| format!("report: since {val} is too large"))?;
+                pairs.push(("since", Value::Number(Number::Int(n))));
+            }
             other => {
                 return Err(format!(
-                    "report: unknown field {other:?} (use status, reason, context, cost, turns, \
+                    "report: unknown field {other:?} (use status, reason, context, cost, since, turns, \
                      answer, doing, touched, ask, reply, fail, fail_class, fail_at, fail_thrown, fail_msg)"
                 ))
             }

@@ -71,6 +71,10 @@ fn golden(name: &str) -> &'static str {
                 r#"","tree":[{"id":0,"parent":null,"role":"ceo","title":"claude","depth":0,"status":"working","idle_ms":4000},{"id":1,"parent":0,"role":null,"title":"sh","depth":1,"status":null,"idle_ms":0}]}"#
             )
         }
+        "screen" => {
+            r#"{"ok":true,"pane":2,"status":"waiting-approval","seen":"00ff","screen":"Proceed?\n 1. Yes"}"#
+        }
+        "pressed" => r#"{"ok":true,"pane":2,"pressed":"1"}"#,
         other => panic!("no golden for {other}"),
     }
 }
@@ -187,6 +191,17 @@ fn every_reply_serializes_byte_identically_to_the_pre_enum_builders() {
             "status_one",
             reply_status_one(AgentId(2), Some("working"), 7_000, None).to_string(),
         ),
+        (
+            "screen",
+            reply_screen(
+                AgentId(2),
+                Some("waiting-approval"),
+                "00ff".to_string(),
+                "Proceed?\n 1. Yes".to_string(),
+            )
+            .to_string(),
+        ),
+        ("pressed", reply_pressed(AgentId(2), "1").to_string()),
         (
             "status_one_none",
             reply_status_one(AgentId(2), None, 0, None).to_string(),

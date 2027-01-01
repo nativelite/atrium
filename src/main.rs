@@ -21,7 +21,7 @@
 //! changed bytes. Zoom is the escape hatch back to perfect fidelity for a TUI
 //! that the emulator can't render pixel-exact (wide glyphs, sixel, mouse).
 
-use atrium::bar::{bar_paint, PaneInfo};
+use atrium::bar::{bar_paint_spend, PaneInfo};
 use atrium::input::{encode_sgr_click, Action, Dir, PrefixScanner};
 use atrium::layout::{self, Tree};
 use atrium::tile::screen_to_pane_local;
@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod ask_panel;
 mod config_cli;
+mod cost_cli;
 mod ctl_server;
 mod fleet_cli;
 mod loop_phases;
@@ -45,6 +46,7 @@ mod pane_keys;
 mod pane_spawn;
 mod panels;
 mod prompt;
+mod records_cli;
 mod recover;
 mod renderer;
 mod run_loop;
@@ -54,6 +56,7 @@ mod tiled;
 mod ui;
 mod window;
 pub(crate) use config_cli::*;
+pub(crate) use cost_cli::*;
 mod mod_cli;
 pub(crate) use ctl_server::*;
 pub(crate) use fleet_cli::*;
@@ -75,6 +78,8 @@ pub(crate) use tiled::*;
 pub(crate) use ui::*;
 pub(crate) use window::*;
 
+#[cfg(test)]
+mod test_plain_env;
 #[cfg(test)]
 mod test_support;
 
@@ -115,9 +120,7 @@ fn bind_ctl(flash: &mut Option<(String, Instant)>) -> Option<atrium::ipc::Listen
     match try_bind_ctl() {
         Ok(l) => Some(l),
         Err(why) => {
-            if flash.is_none() {
-                *flash = Some((format!("ctl channel disabled: {why}"), Instant::now()));
-            }
+            crate::run_loop::note_flash(flash, format!("ctl channel disabled: {why}"));
             None
         }
     }
@@ -402,7 +405,7 @@ mod nested_cap_tests {
 fn offers_mod(args: &[String]) -> bool {
     let wants_help = |rest: &[String]| rest.iter().any(|a| atrium::help::wants(a));
     match args.first().map(String::as_str) {
-        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "reap") => false,
+        Some("ctl" | "bridge" | "attach" | "mod" | "config" | "cost" | "records" | "reap") => false,
         Some("recover") => !wants_help(&args[1..]) && !args.iter().any(|a| a == "--list"),
         Some("fleet") => {
             args.get(1).map(String::as_str) == Some("up")
@@ -549,6 +552,13 @@ fn launch() -> ExitCode {
             }
         }
         return ExitCode::SUCCESS;
+    }
+    // `atrium cost …` reads transcripts and nothing else: it hosts nothing.
+    if args.first().map(String::as_str) == Some("cost") {
+        return cost_cmd(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("records") {
+        return records_cli::records_cmd(&args[1..]);
     }
     // `atrium config …`: where the user-global config lives, and a starter
     // file. Before the config is loaded, since `init` is how one comes to exist.
@@ -801,6 +811,7 @@ fn launch() -> ExitCode {
             },
             // The default (non-fleet) path declares no topic vocabulary: soft-gate.
             canonical_topics: None,
+            flash: None,
         },
     )
 }

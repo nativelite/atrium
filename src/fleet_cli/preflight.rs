@@ -352,6 +352,57 @@ pub(super) fn banner_lines(launch: &FleetLaunch, facts: &BannerFacts) -> Vec<Str
             ));
         }
     }
+    // What it may spend, when an agent is paused, and what neither reaches.
+    let mut claude_only = Vec::new();
+    if let Some(line) = fleet.budget().describe() {
+        out.push(format!("atrium fleet: {line}"));
+        claude_only.push("the budget");
+    }
+    if let Some(n) = fleet.stuck_after {
+        out.push(format!(
+            "atrium fleet: an agent that repeats a failing step {n} times with the same result \
+             is paused"
+        ));
+        claude_only.push("stuck_after");
+    }
+    if let Some(check) = fleet.done_check(&launch.cwd) {
+        out.push(format!("atrium fleet: {}", check.describe()));
+        if !launch.allow_ctl {
+            warnings.push("done_check does nothing without allow_ctl: there is no board".into());
+        } else if !atrium::worktree::is_git_repo(&launch.cwd) {
+            warnings
+                .push("done_check needs a git repository here: no board item can be DONE".into());
+        }
+        if check.wait_for_review
+            && fleet.agents.len() < 2
+            && !fleet.agents.iter().any(|a| a.can_spawn == Some(true))
+        {
+            warnings.push(
+                "wait_for_review: one agent that may not spawn another has nobody to review its \
+                 work, so nothing lands until you review it"
+                    .into(),
+            );
+        }
+    }
+    if fleet.record == Some(true) {
+        out.push(format!("atrium fleet: {}", atrium::records::TERMS));
+        if !launch.allow_ctl {
+            warnings.push("record does nothing without allow_ctl: there is no board".into());
+        }
+    }
+    let codex: Vec<String> = fleet
+        .agents
+        .iter()
+        .filter(|a| is_codex_agent(a))
+        .map(|a| fsan(&a.name))
+        .collect();
+    if !codex.is_empty() && !claude_only.is_empty() {
+        warnings.push(format!(
+            "{}: claude agents only — not {}",
+            claude_only.join(" and "),
+            codex.join(", ")
+        ));
+    }
     // The slash commands `ctl command` may deliver: each one is a grant to
     // every pane that can reach another, so the person approving sees the list.
     if let Some(line) = commands_line(fleet) {

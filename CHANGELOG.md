@@ -27,6 +27,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enter, not as its own key, unless the terminal is set to send
   something else for it.
 
+## [0.50.0] - 2026-12-30
+
+### Added
+- **Warm forks (opt-in).** `atrium ctl spawn --fork-of <pane>` starts a claude
+  worker on a copy of another pane's conversation, so code that pane has read
+  is served from the prompt cache. The source must be started with `--shared`
+  (or `"shared": true` in the fleet file), which keeps its pane, role and
+  worktree out of the system prompt its forks inherit. atrium sends the fork
+  its identity before anything else, and stops it if it cannot.
+- **`atrium cost <transcript>… [--json]`**: tokens, the share read from cache,
+  and dollars per claude session. Responses a fork copied from its source are
+  counted apart, never twice.
+- **A warning when a scout is too large to fork cheaply** (over 60K tokens): once
+  when a shared pane reaches it, and in the reply to each fork of it. Advice
+  only; the fork still starts.
+- **Spending limits (off by default).** `budget_usd` for a fleet or one agent: the
+  bar shows what was spent, you are asked at 80%, and at 100% no new agents start.
+  `budget_stop_after_min` also pauses running agents, after telling them to save
+  their work. Raised only at the keyboard (`Ctrl+A :` then `budget 60`); the count
+  survives respawns and `atrium recover`.
+- **Stuck agents (off by default).** `"stuck_after": 5` in a fleet pauses a claude
+  agent that repeats a failing step with the same result, and asks its lead for
+  new direction. The next `ctl send` to it, or typing in its pane, lets it go on.
+- **Proven done (off by default).** `"done_check": "cargo test"` in a fleet: a
+  board item reads `DONE` only once atrium ran that command on the item's commit,
+  in a fresh checkout, and it passed. Until then it reads `CHECKING`; a failure
+  reads `CHECK-FAILED` and goes to the agent and its lead. Only the fleet file
+  sets the command. `done_check_min` limits how long it may take.
+- **Merging what passed (off by default).** `"merge_into": "next"` beside a
+  `done_check`: atrium merges each finished item into that branch itself, at no
+  cost in tokens. The check runs on the item together with all that landed before
+  it, and the branch moves only if that passes; a conflict or a failure goes back
+  to the agent. Your own folder and branch are never touched.
+- **Waiting for a review (off by default).** `"wait_for_review": true` beside
+  `merge_into`: what passed reads `IN-REVIEW` and lands only once somebody other
+  than its author sets `review=pass commit=<sha>`. A review counts for that commit
+  alone; `review=fail findings=…` goes back to the author. The check runs first, so
+  no review is spent on work that does not pass.
+- **Task records (off by default).** `"record": true` in a fleet writes a line each
+  time an agent finishes a board item: its model, cost, time, what kind of work it
+  was, and whether it passed. `atrium records` shows them by kind and model;
+  `--json` hands them to other tools. They stay on this machine and hold no
+  prompts, code or file names. What reviewing an item cost is counted beside
+  building it, and leading on its own line.
+- **`atrium ctl screen <pane>` and `atrium ctl press <pane> <key> --seen <name>`**:
+  read what an agent in a session with no terminal is asking, and answer it.
+  Pressing is an operator's (`--operator-token-file`, an entry that names it),
+  never an agent's, and only for the screen that was seen.
+- **`--ctl-socket` after `fleet up <name>` and `recover`** (#29), anywhere among
+  their own flags, in both spellings. They refused it and took the choice only
+  from `ATRIUM_CTL_SOCKET`.
+
+### Fixed
+- **A fleet's startup warnings reach the bar** (#28). An identity that did not
+  resolve was dropped before the first frame, in `fleet up` and in `recover`, so
+  an agent ran without its credentials and nothing said so. Warnings raised
+  together are now shown together, each once.
+- **An agent in a fleet file cannot be named `operator`, `operator:<name>` or
+  `atrium`** (#29), as `ctl spawn --role` already refused.
+- **`nohup atrium fleet up <name> --headless` outlives a hangup** (#29). A session
+  with a terminal still ends when that closes, `nohup` or not.
+- **A Rust project whose sibling crates have siblings of their own builds in a
+  fleet worktree**, and in the checkout a `done_check` runs in. Only the crates
+  the project itself names were linked beside it.
+- **An agent in `automode` no longer reads as waiting for approval while Claude
+  Code's own safety check decides**, and one whose prompt is on screen reads so
+  for as long as it is there.
+- **A resumed Claude session's spending is not counted twice.** Claude Code
+  reports a resumed conversation's cost as running on from before; with the
+  mod's `since` (when the conversation first started) atrium tells that from a
+  fresh count and charges a budget only what is new. The mod is 0.4.0;
+  `atrium mod install` refreshes an installed one.
+- **atrium no longer crashes at startup on a terminal that reports no size
+  yet** (0x0, as a pty sized just after its program starts can). It opens at
+  24x80 and takes the real size as soon as the terminal has one.
+- **The last output of a program that exits at once is shown.** A pane was
+  dropped as soon as its program was seen to exit, sometimes before its final
+  output had been read; a one-shot command could show nothing.
+- atrium's own tests pass when run in an atrium pane.
+- `atrium cost` priced a session as unknown when Claude Code had written a notice
+  of its own into the transcript (no model, no tokens).
+
 ## [0.49.1] - 2026-12-07
 
 The trust-ceiling change decided for 0.49.0 missed that publish (0.49.0 on

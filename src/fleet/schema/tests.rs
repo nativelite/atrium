@@ -256,6 +256,24 @@ fn agent_without_name_is_rejected() {
 }
 
 #[test]
+fn a_reserved_agent_name_is_rejected_naming_the_fleet_and_agent() {
+    // The names `ctl spawn --role` refuses: a fleet file must not hand a pane
+    // one of them, or the board and bus would read it as an operator's label.
+    for bad in ["operator", "operator:ops", "atrium", "Operator"] {
+        let t = format!(
+            r#"{{ "fleets": {{ "f": {{ "agents": [ {{ "name": "{bad}", "cmd": ["sh"] }} ] }} }} }}"#
+        );
+        let err = parse(&t).unwrap_err();
+        assert!(err.contains("\"f\""), "{bad}: {err}");
+        assert!(err.contains(&format!("agent {bad:?}")), "{bad}: {err}");
+        assert!(err.contains("reserved"), "{bad}: {err}");
+    }
+    // Ordinary look-alikes are fine.
+    let ok = r#"{ "fleets": { "f": { "agents": [ { "name": "operators", "cmd": ["sh"] } ] } } }"#;
+    assert!(parse(ok).is_ok());
+}
+
+#[test]
 fn empty_cmd_array_is_rejected() {
     let err = parse(r#"{ "fleets": { "f": { "agents": [ { "name": "a", "cmd": [] } ] } } }"#)
         .unwrap_err();
@@ -391,6 +409,27 @@ fn spawning_is_a_declared_capability_defaulting_to_off() {
         a.agents[1].can_spawn, None,
         "a worker that says nothing must not silently get it"
     );
+}
+
+#[test]
+fn shared_is_off_unless_declared_and_must_be_a_bool() {
+    let f = parse(
+        r#"{ "fleets": { "a": { "agents": [
+                 { "name": "scout", "cmd": ["claude"], "shared": true },
+                 { "name": "worker", "cmd": ["claude"] }
+               ] } } }"#,
+    )
+    .unwrap();
+    let a = f.get("a").unwrap();
+    assert!(a.agents[0].shared);
+    assert!(!a.agents[1].shared);
+    let err = parse(
+        r#"{ "fleets": { "a": { "agents": [
+                 { "name": "scout", "cmd": ["claude"], "shared": "yes" }
+               ] } } }"#,
+    )
+    .unwrap_err();
+    assert!(err.contains("\"shared\""), "{err}");
 }
 
 #[test]
@@ -661,4 +700,134 @@ fn a_fleet_can_turn_the_mod_off_and_a_non_bool_is_a_clear_error() {
     )
     .unwrap_err();
     assert!(err.contains("\"mod\""), "unhelpful error: {err}");
+}
+
+#[test]
+fn a_budget_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
+    let with = |fleet: &str, agent: &str| {
+        parse(&format!(
+            r#"{{ "fleets": {{ "a": {{ {fleet} "agents": [{{ "name": "x", {agent} "cmd": ["claude"] }}] }} }} }}"#
+        ))
+    };
+    let book = with("", "").unwrap().get("a").unwrap().budget();
+    assert!(!book.on() && book.describe().is_none());
+    let book = with(
+        r#""budget_usd": 40, "budget_stop_after_min": 5,"#,
+        r#""budget_usd": 2.5,"#,
+    )
+    .unwrap()
+    .get("a")
+    .unwrap()
+    .budget();
+    assert_eq!((book.fleet, book.stop_after_min), (Some(40.0), Some(5)));
+    assert_eq!(
+        book.describe().unwrap(),
+        "budget $40 for the fleet, $2.50 for x (told at 80%; at the limit: no new agents, and \
+         running ones are paused 5 min later)"
+    );
+    for (fleet, agent, key) in [
+        (r#""budget_usd": 0,"#, "", "budget_usd"),
+        (r#""budget_usd": "40","#, "", "budget_usd"),
+        ("", r#""budget_usd": -1,"#, "budget_usd"),
+        (r#""budget_stop_after_min": 5,"#, "", "needs a"),
+        (
+            r#""budget_usd": 4, "budget_stop_after_min": -5,"#,
+            "",
+            "minutes",
+        ),
+    ] {
+        let err = with(fleet, agent).unwrap_err();
+        assert!(err.contains(key), "{fleet}{agent}: {err}");
+    }
+}
+
+#[test]
+fn stuck_after_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
+    let with = |key: &str| {
+        parse(&format!(
+            r#"{{ "fleets": {{ "a": {{ {key} "agents": [{{ "name": "x", "cmd": ["claude"] }}] }} }} }}"#
+        ))
+    };
+    assert_eq!(with("").unwrap().get("a").unwrap().stuck_after, None);
+    let f = with(r#""stuck_after": 5,"#).unwrap();
+    assert_eq!(f.get("a").unwrap().stuck_after, Some(5));
+    for bad in ["2", "21", "-1", "true", "\"5\""] {
+        let err = with(&format!(r#""stuck_after": {bad},"#)).unwrap_err();
+        assert!(err.contains("stuck_after"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn done_check_is_off_unless_set_and_a_bad_one_is_a_clear_error() {
+    let with = |key: &str| {
+        parse(&format!(
+            r#"{{ "fleets": {{ "a": {{ {key} "agents": [{{ "name": "x", "cmd": ["claude"] }}] }} }} }}"#
+        ))
+    };
+    let check = |key: &str| {
+        let f = with(key).unwrap();
+        f.get("a")
+            .unwrap()
+            .done_check(std::path::Path::new("/r/proj"))
+    };
+    assert_eq!(check(""), None);
+    let c = check(r#""done_check": "make test","#).unwrap();
+    assert_eq!((c.command.as_str(), c.minutes), ("make test", 30));
+    assert!(c.base.ends_with(".atrium-worktrees"), "{}", c.base);
+    let c = check(r#""done_check": "t", "done_check_min": 5, "worktree_base": "/wt","#).unwrap();
+    // A path, not a string: Windows spells it `\wt`.
+    assert_eq!(
+        (c.minutes, std::path::Path::new(&c.base)),
+        (5, std::path::Path::new("/wt"))
+    );
+    for bad in [
+        r#""done_check": """#,
+        r#""done_check": ["t"]"#,
+        r#""done_check": "a\nb""#,
+        r#""done_check_min": 5"#,
+        r#""done_check": "t", "done_check_min": 0"#,
+        r#""done_check": "t", "done_check_min": 601"#,
+    ] {
+        let err = with(&format!("{bad},")).unwrap_err();
+        assert!(err.contains("done_check"), "{bad}: {err}");
+    }
+    assert_eq!(c.merge_into, None);
+    let c = check(r#""done_check": "t", "merge_into": "team/next","#).unwrap();
+    assert_eq!(c.merge_into.as_deref(), Some("team/next"));
+    assert!(!c.wait_for_review);
+    let c = check(r#""done_check": "t", "merge_into": "n", "wait_for_review": true,"#).unwrap();
+    assert!(c.wait_for_review);
+    for bad in [
+        r#""done_check": "t", "wait_for_review": true"#,
+        r#""done_check": "t", "merge_into": "n", "wait_for_review": "yes""#,
+    ] {
+        let err = with(&format!("{bad},")).unwrap_err();
+        assert!(err.contains("wait_for_review"), "{bad}: {err}");
+    }
+    for bad in [
+        r#""merge_into": "next""#,
+        r#""done_check": "t", "merge_into": true"#,
+        r#""done_check": "t", "merge_into": """#,
+        r#""done_check": "t", "merge_into": "-f""#,
+        r#""done_check": "t", "merge_into": "a b""#,
+        r#""done_check": "t", "merge_into": "HEAD""#,
+        r#""done_check": "t", "merge_into": "refs/heads/x""#,
+    ] {
+        let err = with(&format!("{bad},")).unwrap_err();
+        assert!(err.contains("merge_into"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn records_are_off_unless_asked_for() {
+    let with = |key: &str| {
+        let text = format!(
+            r#"{{ "fleets": {{ "a": {{ {key} "agents": [{{ "name": "x", "cmd": ["claude"] }}] }} }} }}"#
+        );
+        parse(&text).map(|f| f.get("a").unwrap().record)
+    };
+    assert_eq!(with("").unwrap(), None);
+    assert_eq!(with(r#""record": true,"#).unwrap(), Some(true));
+    let err = with(r#""record": "yes","#).unwrap_err();
+    assert!(err.contains("true or false"), "{err}");
 }

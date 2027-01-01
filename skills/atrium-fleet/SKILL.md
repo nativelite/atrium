@@ -103,6 +103,14 @@ compatible), and an empty `agents` list is rejected.
 | `subagents` | `"panes"`\|`"native"`\|`"deny"` | how a claude pane's subagents run: `panes` (default) = visible panes beside the caller, `native` = the engine's own (invisible), `deny` = refused. Needs the mod |
 | `subagents_keep` | bool | `true` leaves a subagent pane open after its answer was collected (default: closed) |
 | `respawn_at` | 1..100 | context-window fill, in percent, at which a claude pane at its prompt gets one `decision_needed` to its parent ("checkpoint and respawn it?"). Never respawns by itself. Needs the mod |
+| `budget_usd` | number > 0 | what the whole fleet may spend, in dollars; off unless set. A decision at 80%; at 100% no new agents start. Only the human raises it (`Ctrl+A :` then `budget 60`). Claude agents only |
+| `budget_stop_after_min` | whole number | with a budget: minutes after a limit is reached until agents are paused (told to save their work first, never killed). Absent = running agents go on |
+| `stuck_after` | 3..20 | pause a claude agent that repeats a failing step this many times with the same result, and post one `decision_needed` to its parent, else the pane named `lead`, else the human; off unless set. It goes on at the next `ctl send` to it. `5` is a good start |
+| `done_check` | one-line command | a board item reads `DONE` only once atrium ran this on the item's commit, in a fresh checkout, and it passed; `CHECKING` until then, `CHECK-FAILED` if not (the agent and its lead get the last lines). Off unless set; only this file sets it. Fresh checkout: include the install step (`npm ci && npm test`). It runs as the human, outside the agents' permissions |
+| `record` | true | each finished board item is recorded on this machine (model, cost, time, result; no prompts or code) for `atrium records`. Off unless set. Set `kind=` and `size=` on items so the records say what the work was |
+| `done_check_min` | 1..600 | minutes the check may take (default 30) |
+| `merge_into` | branch name | with a `done_check`: atrium itself merges each item into this branch, one at a time, once the check passed on the two together; a failure or conflict goes back to the agent. Off unless set. Made off `HEAD` if missing; it may not be checked out anywhere, so not the human's current branch. With it no agent has to integrate, so leave that role out. The human takes the branch with `git merge` when the run is over |
+| `wait_for_review` | true | with `merge_into`: an item that passed reads `IN-REVIEW` and is merged only once an agent other than its author sets `review=pass commit=<sha>`. Off unless set. Needs somebody to review, or nothing lands: a reviewer in the roster, or a lead with `can_spawn` |
 | `captions` | bool | `true` lets the mod spend a small `haiku` call on each pane's six-word caption, from the model's own words; that text leaves the pane for the call, so it defaults `false`. The tool-call caption (`running cargo test`) is free and always on. `fleet init` templates carry `"captions": false` to flip |
 | `claude_aliases` | array of strings | other commands that *are* claude (`["claude2"]`, a second account's shim), so their panes get every claude rule. For a second account prefer `claude_aliases` in `config.json` with its `config_dir` |
 | `codex` | object | what the fleet's codex panes may do beyond their posture, workers spawned later included: `approval`, `git`, `read_only`, `network`, `domains`, `deny_domains`, `local`, `unix_sockets`, `raw`. See [codex permissions](#codex-permissions-the-codex-block) (atrium 0.41.0 and newer) |
@@ -123,6 +131,7 @@ compatible), and an empty `agents` list is rejected.
 | `prompt` | string | system-prompt suffix → `--append-system-prompt` (behavior, not permissions). The home for the agent's **role, owned files and limits** (see instruction layers). atrium folds it into one block with its own worktree/ctl text; **atrium 0.32.0 and earlier dropped it** whenever `allow_ctl` or a worktree was set, so on those versions put the role in the kickoff |
 | `identity` | string | per-agent credential, overrides the fleet default |
 | `can_spawn` | bool | may this agent create its own teammates via `atrium ctl spawn`? Defaults **false** for a fleet agent |
+| `budget_usd` | number > 0 | what this agent and the agents it starts may spend; off unless set |
 | `deny` | array of strings | commands **this** agent may not run, on top of the fleet's `deny`. The way to stop a worker running workspace-wide builds (claude agents only) |
 | `codex` | object | this codex agent's own permissions beyond its posture, merged over the fleet's `codex` (scalars override, lists add). codex agents only; the banner warns when it sits on another. See [codex permissions](#codex-permissions-the-codex-block) |
 
@@ -329,13 +338,12 @@ editing files, or one agent's half-done WIP failing another's green gate.
   lost). `atrium fleet clean <name>` reclaims kept-but-now-merged ones later.
 - Kickoff norms for worktree agents: *your cwd already IS the worktree — don't cd,
   run no `git worktree` commands, commit on your current branch.*
-- **Pitfall — relative sibling path deps.** If the repo's build pulls sibling
-  crates/packages by **relative** path (Rust `path = "../abus"`, or a JS monorepo
-  with `../pkg` links), those don't resolve from inside a worktree (it sits at a
-  different depth), so the build breaks there even though it's fine in the main
-  tree. Either seed/junction the siblings beside the worktrees, or keep those
-  agents in the main tree. Check the build's path deps before fanning out a
-  multi-crate repo. (A standalone single-crate repo has no such issue.)
+- **Relative sibling path deps.** A worktree sits at a different depth, so a build
+  that pulls siblings by **relative** path does not find them there. For Rust
+  (`path = "../abus"`) atrium links them beside the worktrees, and what they need
+  in turn. For anything else (a JS monorepo with `../pkg` links), seed or link
+  the siblings yourself, or keep those agents in the main tree. Check the build's
+  path deps before fanning out a multi-package repo.
 
 ## Coordination wiring
 
@@ -606,7 +614,7 @@ Write rules as concrete commands an agent can follow, not as goals.
 - Flags after `up` → fleet doesn't launch through the fleet path.
 - Worktree agents can't see uncommitted/untracked files (they're checked out from
   HEAD) → commit shared context or inline it.
-- Multi-crate repo with relative sibling path deps + worktrees → worktree builds
+- Relative sibling links other than Rust path deps + worktrees → worktree builds
   break; seed the siblings or stay in the main tree.
 - cwd `atrium.fleet.json` shadows the global file → edit the right one.
 - Two overlapping-file agents without disjoint ownership → merge conflicts; enforce

@@ -27,7 +27,10 @@ pub(crate) fn audit_outcome(reply: &atrium::ctl::Reply) -> (bool, String) {
     use atrium::ctl::Reply;
     let note = match reply {
         Reply::Err(msg) | Reply::Final(msg) => return (false, msg.clone()),
-        Reply::Spawned { pane, .. } | Reply::StatusOne { pane, .. } => format!("pane={pane}"),
+        Reply::Spawned { pane, .. }
+        | Reply::StatusOne { pane, .. }
+        | Reply::Screen { pane, .. }
+        | Reply::Pressed { pane, .. } => format!("pane={pane}"),
         Reply::Killed(ids) => format!(
             "killed={}",
             ids.iter()

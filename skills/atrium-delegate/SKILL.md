@@ -65,7 +65,11 @@ End every brief with the checkpoint, so the part's result survives its session:
 run the project's gate, then commit with a message saying what changed, why, and
 what is left open. Record reasoning that must outlive the session as a `rat` node
 if the repo has `.rationale/`, or in the commit message otherwise. Finish with
-`atrium ctl board set <part> status=DONE commit=<sha>`.
+`atrium ctl board set <part> status=DONE commit=<sha>`. If the item then reads
+`CHECKING`, atrium is running the fleet's `done_check` on that commit and sets
+`DONE` or `CHECK-FAILED` itself; wait for that before you reap. If its `check` says
+`merged into <branch>`, atrium has integrated it already: do not merge it again. `IN-REVIEW` means it passed
+and is merged once somebody other than its author sets `review=pass commit=<sha>`.
 
 ## Collect results, then reap
 
@@ -94,6 +98,7 @@ A message a teammate sends you with `ctl send` arrives marked with who sent it, 
     atrium ctl command <target> /<name>     # one slash command the human listed under "commands"; no arguments
     atrium ctl answer <target> | wait <target> [--for answer|idle|exit] [--timeout S]
     atrium ctl ask <target> [--timeout S] <question...> | asked <target> <id> | who <path>
+    atrium ctl screen <target>              # what its screen shows: the prompt of one that is waiting-approval
     atrium ctl bus pub <topic> [--to <role>[,...]] <field=value...> | bus sub <topic...>
 
 `--no-focus` keeps the keyboard where it is (a `--here` teammate opens unfocused; what Claude Code's own teams ask for); `--beside N` (with `--here`) tiles next to pane N in your window instead of next to you. `--identity X` runs a teammate under a credential you already hold; `--here` tiles

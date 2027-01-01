@@ -7,17 +7,24 @@
 //! The loop runs on a [`Host`]: a terminal ([`run`]), or nobody
 //! (`fleet up --headless`, through [`run_on`]). See `host`.
 
+mod budget;
 mod host;
 mod keys;
+mod proof;
+mod records;
+pub(crate) use records::file as records_file;
 mod resize;
 mod setup;
+mod stuck;
 mod teardown;
 
 #[cfg(test)]
 mod tests;
 
 use crate::*;
-pub(crate) use host::{arm_headless, stderr_line, Host};
+#[cfg(unix)]
+pub(crate) use host::stderr_line;
+pub(crate) use host::{arm_headless, Host};
 
 /// What a session is launched with: the three launch paths (a plain launch,
 /// `fleet up` and `recover`) each build one and hand it to [`run`]. Named fields,
@@ -57,6 +64,32 @@ pub(crate) struct RunArgs<'a> {
     /// on declared topics); `None` ⇒ topics are soft-gated (a novel topic needs
     /// `--new`). The default, non-fleet path passes `None`.
     pub(crate) canonical_topics: Option<Vec<String>>,
+    /// A note the caller raised before the loop starts (a ctl bind that failed,
+    /// an identity that did not resolve while the first panes spawned). The
+    /// loop shows it in the bar, or on stderr when headless, like its own.
+    pub(crate) flash: Option<(String, Instant)>,
+}
+
+/// Raise `note` on the flash slot. Notes stack rather than replace: a note
+/// already up stays, and `note` is joined after it (`a · b`), so a warning is
+/// never overwritten by a later one. A note already among the joined ones is
+/// not repeated (agents sharing an identity raise the same note again), but it
+/// is still stamped now, so it shows for its own full time.
+pub(crate) fn note_flash(flash: &mut Option<(String, Instant)>, note: String) {
+    const SEP: &str = " \u{00B7} ";
+    let joined = match flash.take() {
+        Some((earlier, _)) => {
+            // Whole-segment match: a note may itself hold the separator.
+            let framed = format!("{SEP}{earlier}{SEP}");
+            if framed.contains(&format!("{SEP}{note}{SEP}")) {
+                earlier
+            } else {
+                format!("{earlier}{SEP}{note}")
+            }
+        }
+        None => note,
+    };
+    *flash = Some((joined, Instant::now()));
 }
 
 /// Run one atrium session on `term` until it ends, and return the process's
@@ -135,6 +168,10 @@ struct RunState<'a> {
     /// What each pane's mod reported; laid over `world` by
     /// [`RunState::lay_mod_reports`].
     mods: atrium::modstate::ModState,
+    budget: budget::Watch,
+    stuck: stuck::Watch,
+    proof: proof::Watch,
+    records: records::Watch,
     /// Claude Code's own teams led from this session's panes: refreshed in
     /// [`RunState::refresh_agents`] while the overview is up, read by the
     /// overview's paint.
@@ -177,6 +214,7 @@ impl RunState<'_> {
         if self.safety_net.tick(
             &self.windows,
             self.launch.job,
+            self.proof.pid(),
             &mut self.ctl_audit,
             &mut self.bus,
             &mut self.flash,
@@ -261,6 +299,14 @@ impl RunState<'_> {
 
         self.mod_health();
 
+        self.budget_tick();
+
+        self.stuck_tick();
+
+        self.proof_tick();
+
+        self.records_tick();
+
         self.resync_screen();
 
         // 5c. the host terminal's title and the needs-you ring (`attention`):
@@ -287,6 +333,7 @@ impl RunState<'_> {
         self.host.report_flash(&mut self.flash);
 
         // 6-7. paint the active window and the bar as one synchronized frame.
+        let spend = self.mods.budget.bar();
         self.renderer.paint(
             Scene {
                 windows: &mut self.windows,
@@ -299,6 +346,7 @@ impl RunState<'_> {
                     world: &self.world,
                     board: &self.board,
                     bus: &self.bus,
+                    spend: spend.as_ref(),
                 },
                 teams: &self.teams,
                 force_repaint: self.force_repaint,
@@ -566,6 +614,21 @@ impl RunState<'_> {
             .iter()
             .flat_map(|w| w.panes.iter())
             .map(|p| (p.agent_id.0, p.session_id.clone()))
+            .collect();
+        self.mods.dialogs = self
+            .windows
+            .iter()
+            .flat_map(|w| &w.panes)
+            .filter_map(|p| {
+                let auto = p.mode == atrium::ctl::TrustMode::Auto;
+                match self.mods.last_status(p.agent_id.0)? {
+                    atrium::modstate::ModStatus::WaitingApproval => {}
+                    atrium::modstate::ModStatus::Working if auto => {}
+                    _ => return None,
+                }
+                let seen = ctl_server::dialog_on_screen(p);
+                (seen || auto).then_some((p.agent_id.0, seen))
+            })
             .collect();
         self.mods
             .overlay(&mut self.world, &panes, atrium::session_store::now_ms());

@@ -9,6 +9,8 @@
 )]
 
 mod support;
+#[path = "../../src/test_plain_env.rs"]
+mod test_plain_env;
 
 mod attach;
 mod bridge;

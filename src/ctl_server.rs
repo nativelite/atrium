@@ -7,6 +7,7 @@ mod dispatch;
 mod panes;
 mod reply;
 mod respawn;
+mod screen;
 mod sends;
 mod spawn;
 mod wake;
@@ -19,7 +20,12 @@ pub(crate) use dispatch::mark_session_start;
 pub(crate) use dispatch::{
     apply_ctl, decision_for_agent, inbox_items, CtlEffect, CtlSession, INBOX_NO_CAP,
 };
-pub(crate) use panes::{ctl_parents, effective_mode, pane_label, status_label};
+pub(crate) use dispatch::{post_of_pane, Post};
+pub(crate) use panes::{
+    chain, ctl_candidates, ctl_parents, effective_mode, is_claude_pane, pane_by_agent,
+    pane_by_agent_mut, pane_label, status_label,
+};
 pub(crate) use reply::truncate;
+pub(crate) use screen::dialog_on_screen;
 pub(crate) use sends::screen_has;
-pub(crate) use sends::{flush_sends, PendingSend};
+pub(crate) use sends::{flush_sends, tell, untell, PendingSend};

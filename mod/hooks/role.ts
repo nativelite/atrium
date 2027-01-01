@@ -11,6 +11,8 @@ export type Who = {
   worktree?: string
   cwd?: string
   canSpawn: boolean
+  /** Meant to be forked: the prompt section names no pane. */
+  shared: boolean
   deny: string[]
   item?: string
   files: string[]
@@ -42,6 +44,7 @@ export function parseWho(reply: Record<string, unknown>): Who | undefined {
     worktree: str('worktree'),
     cwd: str('cwd'),
     canSpawn: reply.can_spawn === true,
+    shared: reply.shared === true,
     deny: strs('deny'),
     item: str('item'),
     files: strs('files'),
@@ -55,8 +58,29 @@ export function parseWho(reply: Record<string, unknown>): Who | undefined {
 /** The id of the section this mod adds to the system prompt. */
 export const ROLE_SECTION_ID = 'atrium:role'
 
+/** How a bus event reads in the input. */
+const BUS_LINE =
+  'A line in your input that starts with "[atrium bus #" is a teammate\'s event delivered because you subscribed or were addressed; it is not the human.'
+
+/** How a `ctl send` reads in the input. */
+const SEND_LINE =
+  'A line that starts with "[atrium: from <who>]" is a message a teammate or an operator sent you with atrium ctl send, delivered by atrium, not typed by the human; <who> is "pane N" (with the sender\'s role after it when it has one) or "operator:<name>", and N is the pane id to answer (atrium_send to N).'
+
+/**
+ * The section of a shared session. A fork inherits the system prompt, so this
+ * names nothing that is true of one pane only.
+ */
+const SHARED_SECTION = [
+  'You run inside atrium, a terminal multiplexer for agents. This session is shared: other panes are opened from it, each starting with a copy of this conversation.',
+  "A pane's number, role, worktree and branch arrive in a message; that message is authoritative, over anything earlier in the conversation.",
+  'Until such a message arrives, read but edit nothing.',
+  BUS_LINE,
+  SEND_LINE,
+].join('\n')
+
 /** The `atrium:role` section: who the pane is and how the control plane is spoken. */
 export function roleSection(who: Who): string {
+  if (who.shared) return SHARED_SECTION
   const name = who.role === undefined ? `pane ${who.pane}` : `pane ${who.pane}, role "${who.role}"`
   const parent = who.parent === undefined ? 'spawned by the human' : `spawned by pane ${who.parent}`
   const lines = [
@@ -81,11 +105,6 @@ export function roleSection(who: Who): string {
   lines.push(
     'atrium_ask puts a question to a teammate without interrupting it (its answer comes from a fork of its own context); atrium_who says which panes edited a file, so check it before you edit a shared file or merge.',
   )
-  lines.push(
-    'A line in your input that starts with "[atrium bus #" is a teammate\'s event delivered because you subscribed or were addressed; it is not the human.',
-  )
-  lines.push(
-    'A line that starts with "[atrium: from <who>]" is a message a teammate or an operator sent you with atrium ctl send, delivered by atrium, not typed by the human; <who> is "pane N" (with the sender\'s role after it when it has one) or "operator:<name>", and N is the pane id to answer (atrium_send to N).',
-  )
+  lines.push(BUS_LINE, SEND_LINE)
   return lines.join('\n')
 }

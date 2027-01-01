@@ -39,14 +39,23 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The capabilities a mod may declare and the broker will act on. Anything
 /// else in a `hello` is dropped from `accepted` and never consulted.
+///
+/// `since`: the mod reports a cost with `since=<ms>`, when the engine's count
+/// of it began, so the budget can tell a resumed session that carried its
+/// total on from one that started over ([`crate::budget::Budget::reported`]).
+/// A mod not offered it sends the cost alone, which an older broker parses.
 pub const CAPS: &[&str] = &[
-    "status", "inbox", "answer", "context", "tools", "guard", "ask",
+    "status", "inbox", "answer", "context", "tools", "guard", "ask", "since",
 ];
 
 /// A status report older than this is ignored and the inferred status is used
 /// again. Two minutes: the mod reports on every turn boundary and tool call,
 /// so a healthy pane refreshes far faster; a dead mod goes quiet for good.
 pub const REPORT_STALE_MS: u64 = 120_000;
+
+/// How long an ask with no dialog to be seen may stand before it counts
+/// ([`ModState::dialogs`]).
+pub const ASK_SETTLES_MS: u64 = 20_000;
 
 /// The most of an answer the broker keeps. An answer is read by a parent that
 /// spawned the pane as a subagent, never shown as operator text.
@@ -569,6 +578,10 @@ pub struct Report {
     pub context_pct: Option<u8>,
     /// The session's cost so far, in dollars.
     pub cost_usd: Option<f64>,
+    /// When the engine's count of that cost began, in ms since the epoch:
+    /// the same across a resume that carried the total on, new when it
+    /// started over. Only with a cost; `None` from a mod that cannot say.
+    pub cost_since: Option<u64>,
     /// Turns completed so far.
     pub turns: Option<u64>,
     /// The text of the last completed turn's answer.
@@ -693,11 +706,31 @@ fn windows_spelled(p: &str) -> bool {
 /// The broker's memory of every pane's mod, keyed by agent id.
 #[derive(Debug, Default)]
 pub struct ModState {
+    /// What the panes spent, and the limits on it.
+    pub budget: crate::budget::Budget,
+    /// The checks that make a board item DONE ([`crate::proof`]).
+    pub proof: crate::proof::Proofs,
+    /// What finished board items leave on record ([`crate::records`]).
+    pub records: crate::records::Recorder,
+    /// Panes paused as stuck ([`crate::stuck`]): bus wakes wait, a send does not.
+    pub waiting_for_direction: HashSet<usize>,
+    /// Panes with a prompt that waits for a person on their screen (`true`), and
+    /// panes in auto mode at work or asking with none (`false`). In auto mode an
+    /// ask mostly goes to Claude Code's own safety check, which answers within
+    /// seconds: until it has not for [`ASK_SETTLES_MS`], such a pane is at work
+    /// and waiting for nobody. And when it cannot reach that check it asks the
+    /// person with no word to a hook or a mod.
+    pub dialogs: HashMap<usize, bool>,
+    /// Panes atrium sent an Esc. Claude Code then holds what a mod submits until
+    /// something is typed, so the next delivery is typed.
+    interrupted: HashSet<usize>,
     panes: HashMap<usize, (Option<ModInfo>, PaneReport)>,
     answer_seq: u64,
     /// Panes whose context crossed `respawn_at` and were flagged; cleared when
     /// the fill drops back under, so one crossing is one decision.
     respawn_flagged: HashSet<usize>,
+    /// Shared panes already said to be too large to fork cheaply.
+    large_source_said: HashSet<usize>,
     /// What each pane edited, by touch key ([`touch_key`]).
     touched: HashMap<usize, HashMap<String, Touch>>,
     /// Collision keys already announced; cleared when a key stops colliding,
@@ -833,6 +866,13 @@ impl ModState {
         }
         if let Some(s) = r.status {
             slot.status = Some((s, now_ms));
+            // A turn under way that nothing is stopping: it was prompted.
+            if s == ModStatus::Working
+                && !self.waiting_for_direction.contains(&pane)
+                && !self.budget.held(pane)
+            {
+                self.interrupted.remove(&pane);
+            }
             // A reason belongs to the status it came with; a status reported
             // without one clears the old reason rather than leaving a stale
             // "api-error" under a fresh "working".
@@ -895,12 +935,62 @@ impl ModState {
         // (`crate::status_hooks`) report through the same verb, with no mod
         // at all, and they are what such a pane's status comes from.
         let (s, at) = self.panes.get(&pane)?.1.status?;
-        (now_ms.saturating_sub(at) <= REPORT_STALE_MS).then_some(s)
+        let age = now_ms.saturating_sub(at);
+        match self.dialogs.get(&pane) {
+            // It is there to be seen, whatever was reported and however long ago.
+            Some(true) => return Some(ModStatus::WaitingApproval),
+            Some(false) if s == ModStatus::WaitingApproval && age < ASK_SETTLES_MS => {
+                return Some(ModStatus::Working);
+            }
+            _ => {}
+        }
+        (age <= REPORT_STALE_MS).then_some(s)
+    }
+
+    /// The last status the pane reported, however long ago.
+    pub fn last_status(&self, pane: usize) -> Option<ModStatus> {
+        self.panes.get(&pane)?.1.status.map(|(s, _)| s)
+    }
+
+    /// The pane's turn was interrupted: it is at its prompt. Nothing reports
+    /// that (no hook runs for it), and its transcript ends as if a turn had just
+    /// begun, so deliveries to it would wait. Holds for [`REPORT_STALE_MS`].
+    pub fn turn_over(&mut self, pane: usize, now_ms: u64) {
+        let (_, r) = self.panes.entry(pane).or_default();
+        r.status = Some((ModStatus::WaitingPrompt, now_ms));
+    }
+
+    /// atrium sent the pane an Esc.
+    pub fn interrupt(&mut self, pane: usize) {
+        self.interrupted.insert(pane);
+    }
+
+    /// Must the pane's next prompt be typed, mod or not?
+    pub fn typed_next(&self, pane: usize) -> bool {
+        self.interrupted.contains(&pane)
+    }
+
+    /// The pane was prompted again: what [`ModState::turn_over`] said is over.
+    pub fn turn_begun(&mut self, pane: usize) {
+        self.interrupted.remove(&pane);
+        if let Some((_, r)) = self.panes.get_mut(&pane) {
+            if r.status.is_some_and(|(s, _)| s == ModStatus::WaitingPrompt) {
+                r.status = None;
+            }
+        }
     }
 
     /// Everything reported for the pane.
     pub fn report_for(&self, pane: usize) -> Option<&PaneReport> {
         self.panes.get(&pane).map(|(_, r)| r)
+    }
+
+    /// A new session's, spending against `book`.
+    pub fn with_budget(book: crate::budget::Book) -> ModState {
+        ModState {
+            budget: crate::budget::Budget::new(book),
+            ..ModState::default()
+        }
     }
 
     /// Drop everything about a pane: it exited, or was respawned as a new
@@ -909,6 +999,10 @@ impl ModState {
     /// or taken by a mod that died with it in flight — is dropped, so the
     /// next process under this pane id starts with a clear queue.
     pub fn forget(&mut self, pane: usize) {
+        self.budget.forget(pane);
+        self.waiting_for_direction.remove(&pane);
+        self.dialogs.remove(&pane);
+        self.interrupted.remove(&pane);
         self.panes.remove(&pane);
         self.expect.remove(&pane);
         self.aside.remove(&pane);
@@ -917,6 +1011,7 @@ impl ModState {
         self.lost_features.remove(&pane);
         self.failures.remove(&pane);
         self.respawn_flagged.remove(&pane);
+        self.large_source_said.remove(&pane);
         self.touched.remove(&pane);
         self.asks.remove(&pane);
         let replies = &self.replies;
@@ -958,6 +1053,12 @@ impl ModState {
     /// Why the pane's mod was set aside, if it was.
     pub fn aside(&self, pane: usize) -> Option<Aside> {
         self.aside.get(&pane).copied()
+    }
+
+    /// Does the pane's mod say what the pane costs? Not when it never did, was
+    /// set aside, or went quiet: then the transcript is priced instead.
+    pub fn counts_cost(&self, pane: usize) -> bool {
+        self.budget.heard(pane) && self.aside(pane).is_none() && !self.inbox_lost(pane)
     }
 
     /// Did the pane's mod stop collecting its deliveries?
@@ -1521,6 +1622,21 @@ impl ModState {
         true
     }
 
+    /// Is a shared pane, not yet said to be too large to fork cheaply, at its
+    /// prompt or idle? Its size is worth reading then.
+    pub fn may_size_source(&self, pane: usize, now_ms: u64) -> bool {
+        !self.large_source_said.contains(&pane)
+            && matches!(
+                self.status_for(pane, now_ms),
+                Some(ModStatus::WaitingPrompt) | Some(ModStatus::Idle)
+            )
+    }
+
+    /// The pane's size has been remarked on: once is enough until it restarts.
+    pub fn said_large_source(&mut self, pane: usize) {
+        self.large_source_said.insert(pane);
+    }
+
     /// Lay the fresh reported statuses over a snapshot of the inferred ones, so
     /// every reader of [`crate::vendors::AgentState::status_for`] (the border,
     /// the bar, the overview, delivery gating) sees the report without knowing
@@ -1841,6 +1957,37 @@ mod tests {
             "a respawned pane's hello names its parent anew"
         );
         assert_eq!(m.report_for(1).and_then(|r| r.context_pct), Some(40));
+    }
+
+    #[test]
+    fn an_ask_with_no_dialog_is_work_until_it_has_stood_a_while() {
+        let mut m = ModState::default();
+        let say = |m: &mut ModState, status| {
+            let r = Report {
+                status: Some(status),
+                ..Report::default()
+            };
+            m.report(7, &r, 1_000);
+        };
+        let (ask, working) = (ModStatus::WaitingApproval, ModStatus::Working);
+        say(&mut m, ask);
+        m.dialogs.insert(7, false);
+        assert_eq!(m.status_for(7, 1_000), Some(working));
+        let later = 1_000 + ASK_SETTLES_MS;
+        assert_eq!(m.status_for(7, later), Some(ask), "not hidden for good");
+        // One that is there to be seen counts at once, for as long as it is there,
+        // and also when nothing was said of it.
+        m.dialogs.insert(7, true);
+        for status in [ask, working] {
+            say(&mut m, status);
+            for later in [1_000, 1_000 + REPORT_STALE_MS * 60] {
+                assert_eq!(m.status_for(7, later), Some(ask), "{later}");
+            }
+        }
+        // About asks alone.
+        m.dialogs.insert(7, false);
+        say(&mut m, ModStatus::WaitingPrompt);
+        assert_eq!(m.status_for(7, 1_000), Some(ModStatus::WaitingPrompt));
     }
 
     #[test]

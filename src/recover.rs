@@ -92,6 +92,12 @@ fn recovery_notice(
             if let Some(mb) = p.memory_mb {
                 parts.push(format!("memory cap {mb} MB"));
             }
+            if let Some(n) = p.stuck_after {
+                parts.push(format!("stuck after {n}"));
+            }
+            if let Some(c) = &p.done_check {
+                parts.push(c.describe());
+            }
             format!("atrium recover: restoring {}", parts.join(", "))
         }
         None => format!(
@@ -184,6 +190,16 @@ pub(crate) fn recover_cmd(args: &[String]) -> ExitCode {
     if args.iter().any(|a| atrium::help::wants(a)) {
         print!("{}", atrium::help::RECOVER);
         return ExitCode::SUCCESS;
+    }
+    let (socket, args) = match atrium::ipc::take_own_socket_flag(args) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            eprintln!("atrium recover: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(address) = socket {
+        atrium::ipc::set_socket_flag(address);
     }
     // recover's own flags first; everything else is the session flags `parse_flags`
     // knows (`--trust`, `--allow-ctl`, `--max-depth`).
@@ -398,12 +414,22 @@ fn plan_resume(
         claude_aliases: p.claude_aliases.clone(),
         build_jobs: p.build_jobs,
         memory_mb: p.memory_mb,
+        stuck_after: p.stuck_after,
+        done_check: p.done_check.clone(),
         trust: Some(trust),
         allow_ctl,
         max_depth,
         topics: p.topics.clone(),
     });
     let mut notice = recovery_notice(&snap.panes, applied.as_ref(), !trust_typed, trust);
+    if let Some(line) = snap.budget.as_ref().and_then(|b| b.describe()) {
+        notice.push_str("\n  ");
+        notice.push_str(&line);
+    }
+    if snap.records.is_some() {
+        notice.push_str("\n  ");
+        notice.push_str(atrium::records::TERMS);
+    }
     if let Some(line) = source.and_then(sidecar_summary) {
         notice.push('\n');
         notice.push_str(&line);
@@ -687,6 +713,10 @@ fn resume_session(
             atrium::session_store::seed_sidecar(file, "board");
         }
     }
+    if let Some(book) = snap.budget.clone() {
+        atrium::budget::set_session_book(book);
+    }
+    atrium::records::set_session(snap.records.clone());
     // Re-install the session guards BEFORE any pane spawns, in the same order
     // `fleet up` does: the deny list and memory ceiling are read at each spawn,
     // and the compile pool must exist before the first agent inherits it.
@@ -702,6 +732,8 @@ fn resume_session(
         if let Some(mb) = p.memory_mb {
             atrium::memguard::set_fleet_mb(mb);
         }
+        atrium::stuck::set_session_after(p.stuck_after);
+        atrium::proof::set_session(p.done_check.clone());
         // Guarded the way `fleet up` guards it: `planned_size` is `None` when the
         // pool is disabled or already inherited from an enclosing session, and
         // neither is a failure worth warning about.
@@ -784,6 +816,7 @@ fn resume_session(
                 // right to create teammates that its roster had withheld, and
                 // restarted the `--max-depth` guard at zero for deep workers.
                 pane.can_spawn = record.can_spawn;
+                pane.shared = record.shared;
                 pane.depth = record.depth;
                 panes.push(pane);
             }
@@ -862,6 +895,8 @@ fn resume_session(
             // A fleet's declared topics keep the bus strict after a resume, as `fleet
             // up` made it.
             canonical_topics: topics,
+            // The ctl bind's note and any the panes' spawn raised: shown in the bar.
+            flash,
         },
     )
 }
@@ -969,7 +1004,8 @@ pub(crate) fn strip_session_args(argv: &[String]) -> Vec<String> {
         let a = &argv[i];
         let head = a.split('=').next().unwrap_or(a);
         match head {
-            "--continue" | "-c" if i > 0 => i += 1,
+            // Left in, `--fork-session` would fork again, not resume.
+            "--continue" | "-c" | "--fork-session" if i > 0 => i += 1,
             "--resume" | "-r" | "--session-id" if i > 0 => {
                 i += if !a.contains('=') && i + 1 < argv.len() {
                     2

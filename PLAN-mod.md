@@ -676,7 +676,8 @@ A denial in one pane offers, by toast with a button, to add the rule to the
 session deny list that `--trust` already distributes; the broker records it
 and every pane's mod applies it in `tool.check` at once.
 
-**R12. Budgets.**
+**R12. Budgets.** *(Built, off by default: `docs/fleets.md`, "Spending limits". It
+pauses agents rather than killing them.)*
 Fleet keys `budget_usd` (whole fleet) and per-agent `budget_usd`, fed by
 `session.measure`. At 80% the broker posts a decision; at 100% it refuses new
 spawns and, under `budget: hard`, sends a checkpoint-and-stop to each pane
@@ -1017,6 +1018,9 @@ A fleet with `warden: { model: "off" }` runs the structural pass alone and is
 still a warden. The language pass is what the mod makes affordable: the
 warden pane sees screens, never transcripts, and asks a cheap model one
 question per delta.
+
+*(`looping` is built, off by default, from the transcript rather than the mod:
+`docs/fleets.md`, "Stuck agents".)*
 
 ## IV.4 The warden pane, and the one exception to the trust rule
 

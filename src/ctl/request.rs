@@ -124,6 +124,11 @@ pub enum Cmd {
     /// A ticket to attach a terminal to this session (`atrium attach`, W5):
     /// an operator's verb only, in a session started `--attachable`.
     Attach(AttachReq),
+    /// What a pane's screen shows.
+    Screen(ScreenReq),
+    /// One key into an agent's pane, to answer what its screen asks: an
+    /// operator's verb only, and only for the screen it saw.
+    Press(PressReq),
 }
 
 /// An `inbox` request's payload.
@@ -152,6 +157,27 @@ pub struct AskedReq {
     /// The ask's id, as the `ask` reply named it.
     pub id: u64,
 }
+
+/// A `screen` request's payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenReq {
+    /// Pane id (numeric) or role label.
+    pub target: String,
+}
+
+/// A `press` request's payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PressReq {
+    pub target: String,
+    /// One of [`PRESS_KEYS`].
+    pub key: String,
+    /// The `seen` of the `screen` reply this answers.
+    pub seen: String,
+}
+
+/// What `press` says of a key it does not take.
+pub const PRESS_KEYS: &str =
+    "press takes one key: 1 to 9, y, n, enter, esc, up, down, tab or space";
 
 /// An `attach` request's payload: what the client says of itself, for the
 /// audit log and for a later refusal ("attached by …"). Neither is trusted
@@ -211,6 +237,10 @@ impl Cmd {
             Cmd::Ping | Cmd::Metrics => true,
             // A ticket opens a terminal that types as the person at it.
             Cmd::Attach(_) => false,
+            // A screen holds the work and what is asked about it: for a
+            // token-matched caller, over its own subtree.
+            Cmd::Screen(_) => false,
+            Cmd::Press(_) => false,
             Cmd::Board(op) => match op {
                 BoardOp::Get { .. } | BoardOp::List => true,
                 BoardOp::Set { .. }
@@ -270,10 +300,15 @@ impl Cmd {
                     .first()
                     .map(|a| crate::bind::command_stem(a))
                     .unwrap_or_default();
+                let fork = sp
+                    .fork_of
+                    .as_deref()
+                    .map(|t| format!(" fork_of={}", f(t)))
+                    .unwrap_or_default();
                 (
                     "spawn",
                     format!(
-                        "role={} argv={} identity={}",
+                        "role={} argv={} identity={}{fork}",
                         f(sp.role.as_deref().unwrap_or("-")),
                         f(&stem),
                         f(sp.identity.as_deref().unwrap_or("-"))
@@ -416,6 +451,11 @@ impl Cmd {
             Cmd::Attach(a) => (
                 "attach",
                 crate::attach::describe_client("client", a.pid, a.tty.as_deref()),
+            ),
+            Cmd::Screen(r) => ("screen", format!("target={}", f(&r.target))),
+            Cmd::Press(r) => (
+                "press",
+                format!("target={} key={}", f(&r.target), f(&r.key)),
             ),
         }
     }
@@ -640,6 +680,13 @@ pub struct SpawnReq {
     /// request carries no `argv`, role, identity, mode or worktree (each is
     /// a parse error with it), so it cannot be used to start anything else.
     pub hold: bool,
+    /// `--shared`: a pane meant to be forked. Its system prompt names no pane,
+    /// since a fork inherits it. Off by default, and refused with `hold`.
+    pub shared: bool,
+    /// `--fork-of <pane id or role>`: start the new claude pane on a copy of
+    /// that pane's session. The server checks the source and adds the
+    /// `--resume <id> --fork-session` itself.
+    pub fork_of: Option<String>,
 }
 
 /// The size a `spawn --here --size` asks for the **new** pane, as tmux's
@@ -715,6 +762,11 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("hold must be true or false".to_string()),
             };
+            let shared = match v.get("shared") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("shared must be true or false".to_string()),
+            };
             let argv = match v.get("argv").and_then(Value::as_array) {
                 Some(items) => items
                     .iter()
@@ -724,11 +776,18 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 None if hold && v.get("argv").is_none() => Vec::new(),
                 None => return Err("spawn needs an argv array".to_string()),
             };
+            // Present but not a string is an error, never an absence: a
+            // spawn that asked for a fork must not start a fresh agent.
+            let fork_of = match v.get("fork_of") {
+                None => None,
+                Some(Value::String(t)) => Some(t.clone()),
+                Some(_) => return Err("fork_of must be a string".to_string()),
+            };
             if hold {
                 // A placeholder is atrium's own program, beside the caller.
                 // Anything that would make it something else is refused,
                 // not ignored.
-                let extra = ["role", "identity", "mode", "worktree"]
+                let extra = ["role", "identity", "mode", "worktree", "shared", "fork_of"]
                     .into_iter()
                     .find(|k| v.get(k).is_some());
                 if !argv.is_empty() || extra.is_some() {
@@ -792,6 +851,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 hold,
+                shared,
+                fork_of,
             })
         }
         Some("list") => Cmd::List,
@@ -953,6 +1014,18 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                         .ok_or_else(|| "cost must be a non-negative number".to_string())?,
                 ),
             };
+            let cost_since = match v.get("since") {
+                None => None,
+                Some(_) if cost_usd.is_none() => {
+                    return Err("since goes with a cost: report cost=<usd> since=<ms>".to_string())
+                }
+                Some(n) => Some(
+                    n.as_i64()
+                        .filter(|t| *t >= 0)
+                        .map(|t| t as u64)
+                        .ok_or_else(|| "since must be a whole number of ms".to_string())?,
+                ),
+            };
             let turns = match v.get("turns") {
                 None => None,
                 Some(n) => Some(
@@ -1062,6 +1135,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 reason,
                 context_pct,
                 cost_usd,
+                cost_since,
                 turns,
                 answer,
                 doing,
@@ -1124,6 +1198,24 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             refuse_target(&v, "inbox")?;
             let wait = v.get("wait").and_then(Value::as_bool).unwrap_or(false);
             Cmd::Inbox(InboxReq { wait })
+        }
+        Some(verb @ ("screen" | "press")) => {
+            let text = |k: &str| {
+                let found = v.get(k).and_then(Value::as_str);
+                found
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("{verb} needs a {k}"))
+            };
+            let target = text("target")?;
+            if verb == "screen" {
+                Cmd::Screen(ScreenReq { target })
+            } else {
+                Cmd::Press(PressReq {
+                    target,
+                    key: text("key")?,
+                    seen: text("seen")?,
+                })
+            }
         }
         Some("answer") => {
             let target = v

@@ -1,9 +1,13 @@
 //! `ctl spawn`: a visible worker in a new window, or `--here` beside the caller.
 
 use super::dispatch::CtlSession;
-use super::panes::{ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, role_holder};
+use super::panes::{
+    chain, ctl_candidates, effective_mode, is_claude_pane, pane_by_agent, role_holder,
+};
 use crate::*;
 use atrium::ctl;
+
+mod fork;
 
 /// Resolve an optional ad-hoc worktree name into `(cwd, norms)` for a ctl spawn.
 ///
@@ -39,6 +43,8 @@ fn worker_worktree(
 ) -> Result<(Option<String>, Option<String>), atrium::ctl::Reply> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     worktree_spawn_params(&cwd, sp.worktree.as_deref())
+        // The norms name one worktree, and a shared session's forks inherit them.
+        .map(|(dir, norms)| (dir, norms.filter(|_| !sp.shared)))
         .map_err(|e| atrium::ctl::reply_err(&format!("spawn failed: {e}")))
 }
 
@@ -55,6 +61,7 @@ fn adopt_worker(
     pane.parent = caller;
     pane.depth = new_depth;
     pane.worktree = sp.worktree.clone();
+    pane.shared = sp.shared;
     // The one place the mark is set: a hold spawn's pane, owned by `caller`.
     pane.placeholder = sp.hold;
     pane.held_for = caller.filter(|_| sp.hold);
@@ -413,6 +420,9 @@ fn spawn_hold(
             depth: p.depth,
         });
     let live = cx.windows.iter().map(|w| w.panes.len()).sum::<usize>();
+    if let Some(why) = over_budget(cx, caller) {
+        return ctl::reply_err(&why);
+    }
     let new_depth = match hold_allowed(
         facts,
         atrium::tmux_shim::session_enabled(),
@@ -428,6 +438,15 @@ fn spawn_hold(
     spawn_worker_here(cx, sp, caller, new_depth, ctl::TrustMode::Off, None)
 }
 
+/// The refusal when a limit that covers the caller is spent.
+fn over_budget(cx: &CtlSession<'_>, caller: Option<AgentId>) -> Option<String> {
+    let chain = caller.map_or_else(Vec::new, |c| chain(cx.windows, c));
+    let why = cx.mods.budget.reached(&chain)?;
+    Some(format!(
+        "{why}: no new agents start until the human raises it (Ctrl+A : budget <dollars>)"
+    ))
+}
+
 /// `ctl spawn`: the guards, in order — may this caller create teammates, is the
 /// role free, is the argv one a teammate may run, the effective trust mode, the
 /// depth cap, the pane cap, and credential delegation — then a new window, or
@@ -436,12 +455,16 @@ pub(crate) fn spawn(
     mut sp: atrium::ctl::SpawnReq,
     caller: Option<AgentId>,
     privileged: bool,
+    operator: Option<&str>,
     cx: &mut CtlSession<'_>,
 ) -> atrium::ctl::Reply {
     // A placeholder is its own request with its own guard: it names no
     // command, so none of the command's checks below has anything to check.
     if sp.hold {
         return spawn_hold(&sp, caller, cx);
+    }
+    if let Some(why) = over_budget(cx, caller) {
+        return ctl::reply_err(&why);
     }
     let windows = &mut *cx.windows;
     let max_depth = cx.max_depth;
@@ -479,6 +502,19 @@ pub(crate) fn spawn(
                      pane lives (kill it, wait for it to exit, or pick another name)"
             ));
         }
+    }
+    // `--fork-of`: the source is settled before anything is started or
+    // created. Its command is claude, so no command means claude here, not
+    // the caller's own kind.
+    let source = match sp.fork_of.as_deref() {
+        None => None,
+        Some(target) => match fork::source(windows, cx.world, target, caller, privileged) {
+            Ok(source) => Some(source),
+            Err(reply) => return reply,
+        },
+    };
+    if source.is_some() && sp.argv.is_empty() {
+        sp.argv = vec!["claude".to_string()];
     }
     // atrium owns the permission posture. Two layers, both surfaced (never
     // silent) in the reply `note`:
@@ -527,6 +563,7 @@ pub(crate) fn spawn(
         return ctl::reply_err(why);
     }
     let mut notes: Vec<String> = Vec::new();
+    notes.extend(source.as_ref().and_then(|s| s.warning.clone()));
     if sp.argv.is_empty() {
         let own = caller
             .and_then(|cid| pane_by_agent(windows, cid))
@@ -551,6 +588,13 @@ pub(crate) fn spawn(
             stripped.join(", ")
         ));
     }
+    let fork_args = match &source {
+        None => Vec::new(),
+        Some(source) => match fork::added_args(&sp.argv, source) {
+            Ok(args) => args,
+            Err(why) => return ctl::reply_err(&why),
+        },
+    };
     let policy = trust_mode();
     let (effective, cap_note) = effective_mode(sp.mode, policy);
     if let Some(n) = cap_note {
@@ -606,10 +650,20 @@ pub(crate) fn spawn(
             Err(why) => return ctl::reply_err(&why),
         }
     }
-    if sp.new_window {
+    sp.argv.extend(fork_args);
+    let reply = if sp.new_window {
         spawn_worker_window(cx, &sp, caller, new_depth, effective, note)
     } else {
         spawn_worker_here(cx, &sp, caller, new_depth, effective, note)
+    };
+    match reply {
+        ctl::Reply::Spawned { pane, .. } if source.is_some() => {
+            match fork::introduce(cx, pane, caller, operator) {
+                Ok(()) => reply,
+                Err(why) => ctl::reply_err(&format!("spawn failed: {why}")),
+            }
+        }
+        other => other,
     }
 }
 

@@ -1,11 +1,12 @@
 //! Applying one ctl request against the live windows.
 
 use super::panes::{
-    caller_privileged, ctl_candidates, ctl_parents, pane_by_agent, pane_label, status_label,
+    caller_privileged, chain, ctl_candidates, ctl_parents, pane_by_agent, pane_label, status_label,
 };
 use super::reply::{audit_outcome, audit_reply, current_subs, reply_tree};
 use super::respawn::respawn;
-use super::sends::take_for;
+use super::screen::{press, screen};
+use super::sends::{has_send, take_for};
 use super::sends::{queue_send, PendingSend, SendOrigin, SentBy, MAX_PENDING_PER_TARGET};
 use super::spawn::spawn;
 use super::wake::bus_wakes;
@@ -380,7 +381,7 @@ fn dispatch_operator(
         may_send: op.verbs().iter().any(|v| v == "send"),
     };
     match cmd {
-        Cmd::Spawn(sp) => spawn(sp, None, false, cx),
+        Cmd::Spawn(sp) => spawn(sp, None, false, Some(label), cx),
         Cmd::Send(sr) => match not_an_agent(cx.windows, &sr.target) {
             Some(refusal) => refusal,
             None => send_under(sr, None, true, Some(label), trust_mode(), cx),
@@ -398,6 +399,8 @@ fn dispatch_operator(
         Cmd::Asked(a) => asked(a, None, true, cx),
         Cmd::Who(w) => who(w, None, true, cx),
         Cmd::Attach(a) => attach_ticket(label, &a),
+        Cmd::Screen(r) => screen(r, None, true, cx),
+        Cmd::Press(r) => press(r, cx),
         Cmd::Board(
             op @ (ctl::BoardOp::Set { .. }
             | ctl::BoardOp::Del { .. }
@@ -579,7 +582,7 @@ pub(crate) fn dispatch_ctl(
         Cmd::Command(c) => command(c, caller, privileged, None, &ctl::session_commands(), cx),
         Cmd::Spawn(sp) => match reserved_role(&sp) {
             Some(refusal) => refusal,
-            None => spawn(sp, caller, privileged, cx),
+            None => spawn(sp, caller, privileged, None, cx),
         },
         Cmd::Kill(kr) => kill(kr, caller, privileged, cx),
         Cmd::Respawn(rr) => respawn(rr, caller, privileged, cx),
@@ -602,6 +605,14 @@ pub(crate) fn dispatch_ctl(
             "attach is an operator's verb: a pane cannot open a terminal on its own session",
         ),
         Cmd::Metrics => metrics(cx),
+        Cmd::Screen(r) => screen(r, caller, privileged, cx),
+        // It answers a permission prompt, which is what holds an agent to its
+        // mode: were it a pane's, any lead could approve what its workers ask,
+        // and any worker of a fleet its own.
+        Cmd::Press(_) => ctl::reply_err(
+            "press is an operator's verb: an agent cannot answer a prompt that waits for a \
+             person. Post what is asked with bus pub --decision, for the human",
+        ),
     }
 }
 
@@ -812,7 +823,22 @@ pub(crate) fn inbox_items(
     pending: &mut Vec<PendingSend>,
     mods: &mut atrium::modstate::ModState,
 ) -> Vec<ctl::InboxItem> {
-    let mut items: Vec<ctl::InboxItem> = take_for(pending, me)
+    // Paused by the budget: what is queued waits until it is raised.
+    if mods.budget.held(me.0) {
+        return Vec::new();
+    }
+    // Paused as stuck: a teammate's news waits for new direction, and comes
+    // along with it.
+    if mods.waiting_for_direction.contains(&me.0) && !has_send(pending, me) {
+        return Vec::new();
+    }
+    // Just interrupted: its next prompt is typed.
+    let taken = if mods.typed_next(me.0) {
+        Vec::new()
+    } else {
+        take_for(pending, me)
+    };
+    let mut items: Vec<ctl::InboxItem> = taken
         .into_iter()
         .map(|(origin, text)| {
             let kind = match origin {
@@ -1139,6 +1165,13 @@ fn report(r: ctl::ReportReq, caller: Option<AgentId>, cx: &mut CtlSession<'_>) -
         }
     }
     let seq = cx.mods.report(me.0, &r, now);
+    if let Some(usd) = r.cost_usd {
+        let session = pane_by_agent(cx.windows, me).and_then(|p| p.session_id.clone());
+        let chain = chain(cx.windows, me);
+        cx.mods
+            .budget
+            .reported(me.0, session.as_deref(), &chain, usd, r.cost_since);
+    }
     // A reply to a queued question: accepted only from the pane it was put to.
     // A refusal is the reply, but the rest of the report — a status, a
     // caption, the files edited — is applied first, as it would be alone.
@@ -1170,6 +1203,8 @@ fn report(r: ctl::ReportReq, caller: Option<AgentId>, cx: &mut CtlSession<'_>) -
             post_respawn_decision(me, threshold, now, cx);
         }
     }
+    // A shared pane is read by every fork of it: say when it grows too large.
+    post_large_source(me, now, cx);
     match refused_ask {
         Some(err) => ctl::reply_err(&err),
         None => ctl::reply_reported(me, seq),
@@ -1274,7 +1309,7 @@ fn post_collision_decision(c: &atrium::modstate::Collision, now: u64, cx: &mut C
 /// parent woken as any addressed pane is. A publish the bus refuses (a full
 /// ring, the rate cap) is audited and dropped: the next crossing asks again.
 fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSession<'_>) {
-    let (windows, bus, pending) = (&*cx.windows, &mut *cx.bus, &mut *cx.pending);
+    let windows = &*cx.windows;
     let Some(p) = pane_by_agent(windows, pane) else {
         return;
     };
@@ -1300,13 +1335,93 @@ fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSes
         ));
     }
     let detail = format!("pane={pane} pct={pct}");
-    match bus.publish(
-        "atrium",
-        atrium::bus::Kind::DecisionNeeded,
-        None,
+    let kind = atrium::bus::Kind::DecisionNeeded;
+    post_of_pane(
+        Post::of(cx),
+        (kind, "respawn-decision"),
         &fields,
+        &detail,
         now,
-    ) {
+    );
+}
+
+/// A shared pane outgrew what saves by being forked: say so once, on the bar
+/// and as one `fyi` on the `atrium` topic, addressed to its parent.
+fn post_large_source(pane: AgentId, now: u64, cx: &mut CtlSession<'_>) {
+    let Some(p) = pane_by_agent(cx.windows, pane).filter(|p| p.shared) else {
+        return;
+    };
+    if !cx.mods.may_size_source(pane.0, now) {
+        return;
+    }
+    let Some(tokens) = cx.world.context_tokens_for(p.session_id.as_deref()) else {
+        return;
+    };
+    let Some(why) = atrium::cost::large_source(tokens) else {
+        return;
+    };
+    let me = pane_label(pane, p.role.as_deref());
+    let mut fields = vec![
+        ("pane".to_string(), pane.0.to_string()),
+        ("msg".to_string(), format!("{me} is shared and {why}")),
+    ];
+    if let Some(parent) = p.parent.and_then(|id| pane_by_agent(cx.windows, id)) {
+        fields.push((
+            "to".to_string(),
+            pane_label(parent.agent_id, parent.role.as_deref()),
+        ));
+    }
+    let detail = format!("pane={pane} tokens={tokens}");
+    cx.mods.said_large_source(pane.0);
+    *cx.flash = Some((
+        format!(
+            "{me} holds {}K tokens: large for a pane to fork",
+            tokens / 1000
+        ),
+        Instant::now(),
+    ));
+    let kind = atrium::bus::Kind::Fyi;
+    post_of_pane(Post::of(cx), (kind, "large-source"), &fields, &detail, now);
+}
+
+/// What [`post_of_pane`] writes to.
+pub(crate) struct Post<'a> {
+    pub(crate) windows: &'a [Window],
+    pub(crate) bus: &'a mut atrium::bus::Bus,
+    pub(crate) pending: &'a mut Vec<PendingSend>,
+    pub(crate) mods: &'a atrium::modstate::ModState,
+    pub(crate) audit: &'a mut atrium::audit::Audit,
+}
+
+impl<'a> Post<'a> {
+    fn of(cx: &'a mut CtlSession<'_>) -> Post<'a> {
+        Post {
+            windows: cx.windows,
+            bus: cx.bus,
+            pending: cx.pending,
+            mods: cx.mods,
+            audit: cx.audit,
+        }
+    }
+}
+
+/// Publish what atrium has to say of a pane on the `atrium` topic, wake whoever
+/// it is for, and audit it as `verb`.
+pub(crate) fn post_of_pane(
+    to: Post<'_>,
+    (kind, verb): (atrium::bus::Kind, &str),
+    fields: &[(String, String)],
+    detail: &str,
+    now: u64,
+) {
+    let Post {
+        windows,
+        bus,
+        pending,
+        mods,
+        audit,
+    } = to;
+    match bus.publish("atrium", kind, None, fields, now) {
         Ok(e) => {
             let candidates = ctl_candidates(windows);
             let parents = ctl_parents(windows);
@@ -1317,15 +1432,14 @@ fn post_respawn_decision(pane: AgentId, threshold: u8, now: u64, cx: &mut CtlSes
             // The message names the pane by its role, which its spawner chose.
             let policy = trust_mode();
             for (tid, text) in wakes {
-                if wake_may_land(windows, cx.mods, tid, ctl::TextFrom::Pane, policy) {
+                if wake_may_land(windows, mods, tid, ctl::TextFrom::Pane, policy) {
                     queue_send(pending, tid, text, SendOrigin::BusWake, SentBy::default());
                 }
             }
-            cx.audit.record(None, "respawn-decision", &detail, true, "");
+            audit.record(None, verb, detail, true, "");
         }
         Err(msg) => {
-            cx.audit
-                .record(None, "respawn-decision", &detail, false, &msg);
+            audit.record(None, verb, detail, false, &msg);
         }
     }
 }
@@ -1357,6 +1471,7 @@ fn whoami(caller: Option<AgentId>, cx: &CtlSession<'_>) -> ctl::Reply {
         ("worktree".to_string(), opt(p.worktree.as_deref())),
         ("cwd".to_string(), opt(p.cwd.as_deref())),
         ("can_spawn".to_string(), Value::Bool(p.can_spawn)),
+        ("shared".to_string(), Value::Bool(p.shared)),
         (
             "deny".to_string(),
             Value::Array(p.deny.iter().map(|d| s(d)).collect()),
@@ -1711,7 +1826,22 @@ fn board(
         .or_else(|| Some("operator".to_string()));
     match op {
         ctl::BoardOp::Set { key, fields } => {
-            let e = board.set(&key, &fields, by.as_deref(), agsess::sessions::now_ms());
+            let by = by.as_deref().unwrap_or("operator");
+            let resolve = |commit: &str| {
+                let here = std::env::current_dir().map_err(|e| e.to_string())?;
+                atrium::proof::run::resolve(&here, commit)
+            };
+            let proof = &mut cx.mods.proof;
+            let fields = match proof.set(&key, &fields, board.get(&key), by, &resolve) {
+                Ok(fields) => fields,
+                Err(why) => return ctl::reply_err(&why),
+            };
+            let proven = proof.check().is_some();
+            let now = agsess::sessions::now_ms();
+            let was = board.get(&key).cloned();
+            let e = board.set(&key, &fields, Some(by), now);
+            let records = &mut cx.mods.records;
+            records.wrote(&key, (was.as_ref(), &e), by, proven, now);
             ctl::reply_board_entry(&key, Some(atrium::board::entry_to_value(&e)))
         }
         ctl::BoardOp::Get { key } => {
@@ -1721,6 +1851,8 @@ fn board(
         ctl::BoardOp::List => ctl::reply_board_list(atrium::board::entries_to_value(&board.list())),
         ctl::BoardOp::Del { key } => {
             let deleted = board.del(&key);
+            cx.mods.proof.forget(&key);
+            cx.mods.records.forget(&key);
             ctl::reply_board_del(&key, deleted)
         }
         ctl::BoardOp::Claim { key, ttl_ms } => {
@@ -1729,7 +1861,35 @@ fn board(
             // board's DEFAULT_LEASE_MS unless the caller set --ttl.
             let owner = by.as_deref().unwrap_or("operator");
             let ttl = ttl_ms.unwrap_or(atrium::board::DEFAULT_LEASE_MS);
-            let outcome = board.claim(&key, owner, ttl, agsess::sessions::now_ms());
+            let now = agsess::sessions::now_ms();
+            let was = board.get(&key).cloned();
+            let mine = was
+                .as_ref()
+                .is_some_and(|e| e.claimed_by.as_deref() == Some(owner));
+            // Finished work atrium is checking is not up for grabs.
+            if cx.mods.proof.holds(&key) && !mine {
+                let outcome = atrium::board::Claim::Denied {
+                    holder: "atrium (checking it)".to_string(),
+                    lease_ms: now + atrium::board::DEFAULT_LEASE_MS,
+                };
+                return ctl::reply_board_claim(&key, &outcome);
+            }
+            let renewed = mine && was.as_ref().is_some_and(|e| now < e.lease_ms);
+            let mut outcome = board.claim(&key, owner, ttl, now);
+            if matches!(outcome, atrium::board::Claim::Granted(_)) {
+                cx.mods.records.took_up(&key, owner, now);
+            }
+            if let (atrium::board::Claim::Granted(e), false) = (&mut outcome, renewed) {
+                if let Some(fields) = cx.mods.proof.claimed(was.as_ref()) {
+                    let lease = e.lease_ms;
+                    board.set(&key, &fields, None, now);
+                    if let atrium::board::Claim::Granted(again) =
+                        board.claim(&key, owner, lease.saturating_sub(now), now)
+                    {
+                        *e = again;
+                    }
+                }
+            }
             ctl::reply_board_claim(&key, &outcome)
         }
         ctl::BoardOp::Release { key } => {
@@ -2076,6 +2236,9 @@ mod relay_tests;
 
 #[cfg(test)]
 mod attach_tests;
+
+#[cfg(test)]
+mod screen_tests;
 
 #[cfg(test)]
 mod effect_tests {

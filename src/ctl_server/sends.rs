@@ -290,6 +290,22 @@ pub(crate) const MAX_PENDING_WAKES_PER_TARGET: usize = 8;
 /// as a pointer to the feed.
 const WAKE_COALESCE_CHARS: usize = 4096;
 
+/// Queue atrium's own words for a pane.
+pub(crate) fn tell(pending: &mut Vec<PendingSend>, target: AgentId, text: String) {
+    queue_send(pending, target, text, SendOrigin::Ctl, SentBy::default());
+}
+
+/// Take back atrium's words for `target` that start with `prefix`, where none
+/// of them has been typed yet: what they said no longer holds.
+pub(crate) fn untell(pending: &mut Vec<PendingSend>, target: AgentId, prefix: &str) {
+    pending.retain(|ps| {
+        !(ps.target == target
+            && ps.origin == SendOrigin::Ctl
+            && ps.written == 0
+            && ps.text.starts_with(prefix))
+    });
+}
+
 /// Queue `text` for `target` unless that target already holds its origin's cap
 /// of undelivered entries ([`MAX_PENDING_PER_TARGET`] sends,
 /// [`MAX_PENDING_WAKES_PER_TARGET`] wakes). Returns whether it was queued.
@@ -546,10 +562,18 @@ fn flush_one(
         if in_flight.contains(&ps.target) || entered.contains(&ps.target) {
             return Step::Keep;
         }
+        // Paused by the budget: it waits until the limit is raised.
+        if mods.budget.held(ps.target.0) {
+            return Step::Keep;
+        }
+        // Paused as stuck: a teammate's news waits, new direction does not.
+        if ps.origin == SendOrigin::BusWake && mods.waiting_for_direction.contains(&ps.target.0) {
+            return Step::Keep;
+        }
         // A pane whose mod takes its own deliveries (`ctl inbox`) is never
         // typed into: the item waits in the queue for the mod to collect it,
         // and the engine's own prompt queue decides when it starts a turn.
-        if mods.has_cap(ps.target.0, "inbox") {
+        if mods.has_cap(ps.target.0, "inbox") && !mods.typed_next(ps.target.0) {
             return Step::Keep;
         }
         let Some(p) = pane_by_agent(windows, ps.target) else {
@@ -760,6 +784,13 @@ pub(crate) fn take_for(
         }
     });
     taken
+}
+
+/// Is anything but bus wakes queued for `target`?
+pub(super) fn has_send(pending: &[PendingSend], target: AgentId) -> bool {
+    pending
+        .iter()
+        .any(|ps| ps.target == target && ps.origin != SendOrigin::BusWake)
 }
 
 /// Bus wake lines handed to a pane this session: submitted into its pty, or

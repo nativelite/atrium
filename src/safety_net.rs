@@ -223,6 +223,8 @@ impl SafetyNet {
         &mut self,
         windows: &[Window],
         session_job: &atrium::reap::SessionJob,
+        // What atrium runs beside the panes: held to the same guards.
+        check: Option<u32>,
         ctl_audit: &mut atrium::audit::Audit,
         bus: &mut atrium::bus::Bus,
         flash: &mut Option<(String, Instant)>,
@@ -231,6 +233,7 @@ impl SafetyNet {
         let cur: Vec<u32> = windows
             .iter()
             .flat_map(|w| w.panes.iter().map(|p| p.pty.pid()))
+            .chain(check)
             .filter(|p| *p != 0)
             .collect();
         if cur != self.registered {

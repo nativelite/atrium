@@ -362,6 +362,9 @@ limits, each one unit-tested as a pure function:
    whole session for those verbs, but its spawn is bounded by the launch trust
    and takes a bare command name, and its text is typed only into agent
    panes, behind `[atrium: from operator:<name>] `.
+   With `press` named, it may answer an agent's permission prompt with one key at
+   a time, for the screen it saw ([answering a prompt from outside](control-plane.md#answering-a-prompt-from-outside));
+   no pane may, whatever its mode or place in the tree.
    Every operator request is audited as `operator:<name>`. A pane and an
    operator are separate namespaces: neither token is ever taken for the
    other. File permissions keep other users out, not a same-user pane; the

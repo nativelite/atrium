@@ -3,13 +3,13 @@
 // so every rule is tested by `claude plugin test` with nothing mocked.
 
 /** This mod's version, sent in `hello`. */
-export const MOD_VERSION = '0.3.0'
+export const MOD_VERSION = '0.4.0'
 
 /**
  * The capabilities this version implements, offered in `hello`. The broker
  * keeps the ones it knows (`modstate::CAPS`) and answers with `accepted`.
  */
-export const CAPS = ['status', 'answer', 'context', 'tools', 'guard', 'inbox', 'ask'] as const
+export const CAPS = ['status', 'answer', 'context', 'tools', 'guard', 'inbox', 'ask', 'since'] as const
 
 /** The most of an answer sent to the broker; it caps again on its side. */
 export const ANSWER_CAP = 16 * 1024
