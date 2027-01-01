@@ -193,11 +193,11 @@ impl PrefixScanner {
                             // Prefixed ESC: begin an arrow sequence.
                             self.state = State::ArrowEsc;
                         }
-                        b'n' => {
+                        b'n' | b'N' => {
                             flush(&mut run, &mut actions);
                             actions.push(Action::NextPane);
                         }
-                        b'p' => {
+                        b'p' | b'P' => {
                             flush(&mut run, &mut actions);
                             actions.push(Action::PrevPane);
                         }
@@ -245,7 +245,7 @@ impl PrefixScanner {
                             flush(&mut run, &mut actions);
                             actions.push(Action::OpenPrompt);
                         }
-                        b'o' => {
+                        b'o' | b'O' => {
                             flush(&mut run, &mut actions);
                             actions.push(Action::ToggleOverview);
                         }
@@ -520,6 +520,29 @@ mod scroll_tests {
     fn prefix_o_toggles_the_overview() {
         let mut s = PrefixScanner::new();
         assert_eq!(s.feed(&[PREFIX, b'o']), vec![Action::ToggleOverview]);
+    }
+
+    #[test]
+    fn prefix_capital_n_p_o_act_like_lower_case() {
+        // Caps Lock or a held Shift must not make switching go dead.
+        for (key, want) in [
+            (b'N', Action::NextPane),
+            (b'P', Action::PrevPane),
+            (b'O', Action::ToggleOverview),
+        ] {
+            let mut s = PrefixScanner::new();
+            assert_eq!(s.feed(&[PREFIX, key]), vec![want]);
+            // Without the prefix it is text for the pane.
+            assert_eq!(s.feed(&[key]), vec![Action::Forward(vec![key])]);
+        }
+    }
+
+    #[test]
+    fn prefix_capitals_never_kill_quit_or_detach() {
+        for key in [b'X', b'Q', b'D'] {
+            let mut s = PrefixScanner::new();
+            assert_eq!(s.feed(&[PREFIX, key]), vec![]);
+        }
     }
 
     #[test]

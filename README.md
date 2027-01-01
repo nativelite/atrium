@@ -213,6 +213,8 @@ Then drive it with the **`Ctrl+A`** prefix (press `Ctrl+A`, release, then a key)
 | `d` | detach, in a session opened with `atrium attach`: this terminal leaves and the session runs on |
 | `Ctrl+A` | send a literal `Ctrl+A` through to the pane |
 
+`n`, `p` and `o` also work as capitals, so Caps Lock does not stop you switching.
+
 A pane whose process exits closes itself; when the last one exits, atrium exits.
 
 > **Start flags** are atrium's own and go *before* the hosted command, so a flag
