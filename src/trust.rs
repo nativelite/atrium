@@ -127,8 +127,8 @@ pub fn accept_edits_args(extra: &[String]) -> Vec<String> {
 }
 
 /// Environment knob (comma-separated) of commands no agent in the session may
-/// run: each entry is a claude permission rule (`Bash(git push --force*)`) or a
-/// bare command prefix (`cargo test --workspace`). Set by the human who launches
+/// run: each entry is a claude permission rule (`Bash(git push --force*)`,
+/// `mcp__server`) or a bare command prefix (`cargo test --workspace`). Set by the human who launches
 /// atrium; a fleet's `deny` adds to it.
 pub const ENV_DENY: &str = "ATRIUM_DENY";
 
@@ -145,9 +145,13 @@ pub const ENV_DENY: &str = "ATRIUM_DENY";
 pub const DEFAULT_DENY: &[&str] = &["Bash(*CARGO_MAKEFLAGS*)", "PowerShell(*CARGO_MAKEFLAGS*)"];
 
 /// One `deny` entry as a claude rule. Kept as-is when it is already a rule: a
-/// tool with a pattern (`Bash(git push*)`) or a bare tool name (`WebFetch` —
-/// claude's tool names are CamelCase words, which commands are not). Anything
+/// tool with a pattern (`Bash(git push*)`), a bare tool name (`WebFetch` —
+/// claude's tool names are CamelCase words, which commands are not), or an MCP
+/// server or tool (`mcp__server`, `mcp__server__tool`, `*` allowed). Anything
 /// else is a command prefix, matched as `Bash(<prefix>*)`. Blank → `None`.
+///
+/// An MCP name must not be wrapped: `Bash(mcp__server*)` is a valid rule that
+/// blocks nothing, since an MCP tool is not a shell command.
 pub fn deny_rule(entry: &str) -> Option<String> {
     let e = entry.trim();
     if e.is_empty() {
@@ -157,8 +161,18 @@ pub fn deny_rule(entry: &str) -> Option<String> {
         s.starts_with(|c: char| c.is_ascii_uppercase())
             && s.chars().all(|c| c.is_ascii_alphanumeric())
     };
-    let names_a_tool =
-        tool_word(e) || (e.ends_with(')') && e.find('(').is_some_and(|i| tool_word(&e[..i])));
+    // Claude Code's MCP names use only these characters; `*` is its glob.
+    let mcp_name = |s: &str| {
+        s.strip_prefix("mcp__").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*'))
+        })
+    };
+    let names_a_tool = tool_word(e)
+        || mcp_name(e)
+        || (e.ends_with(')') && e.find('(').is_some_and(|i| tool_word(&e[..i])));
     Some(if names_a_tool {
         e.to_string()
     } else {
@@ -947,6 +961,39 @@ mod tests {
             Some("PowerShell(Stop-Computer*)")
         );
         assert_eq!(deny_rule("   "), None);
+    }
+
+    #[test]
+    fn an_mcp_deny_entry_is_a_rule_as_it_stands() {
+        // Measured against claude 2.1.325: `Bash(mcp__unreal-mcp*)` leaves every
+        // tool of the server available; these forms remove the ones they name.
+        for rule in [
+            "mcp__unreal-mcp",
+            "mcp__unreal-mcp__ping",
+            "mcp__claude_ai_Gmail__send_message",
+            "mcp__unreal-mcp__*",
+            "mcp__*",
+        ] {
+            assert_eq!(deny_rule(rule).as_deref(), Some(rule));
+            assert_eq!(deny_rule(&format!("  {rule} ")).as_deref(), Some(rule));
+        }
+        assert_eq!(
+            &deny_args(&["mcp__a".into()], &["mcp__a".into(), "mcp__b__c".into()])
+                [1 + DEFAULT_DENY.len()..],
+            &["mcp__a", "mcp__b__c"]
+        );
+        // Anything that is not wholly an MCP tool name is still a command.
+        for cmd in [
+            "mcp",
+            "mcp_server",
+            "mcp__",
+            "mcp-cli call",
+            "mcp__a run",
+            "mcp__a;ls",
+            "my-mcp__a",
+        ] {
+            assert_eq!(deny_rule(cmd), Some(format!("Bash({cmd}*)")), "{cmd}");
+        }
     }
 
     #[test]

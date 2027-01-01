@@ -464,7 +464,7 @@ environment or in Claude Code's settings. Set Claude Code's
 | `ATRIUM_SESSION` | owner marker atrium injects for orphan reaping |
 | `ATRIUM_BUILD_JOBS` | size of the session's shared compile pool (default: one job per core, bounded by RAM); `off` disables it |
 | `CARGO_MAKEFLAGS` | set by atrium in every pane: the compile pool every agent's cargo builds share |
-| `ATRIUM_DENY` | commands no claude agent in the session may run (comma-separated claude rules like `Bash(git push --force*)` or command prefixes); added to the built-in fail-safes |
+| `ATRIUM_DENY` | commands no claude agent in the session may run (comma-separated claude rules like `Bash(git push --force*)` or `mcp__server`, or command prefixes); added to the built-in fail-safes |
 | `ATRIUM_MEMORY_MB` | fixed ceiling on the panes' memory (default: dynamic, tracking the machine's free memory); `off` disables it. Hard limit on Windows, and on Linux under `systemd-run --user --scope -p Delegate=yes`; soft guard otherwise |
 | `ATRIUM_DEBUG` | `=1` adds stage markers on stderr |
 | `ATRIUM_MOD` | the folder the mod is installed in, when kept elsewhere than `mod/` under the config directory or the config's `mod.path` |

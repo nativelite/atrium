@@ -406,7 +406,7 @@ fn a_value_outside_its_shape_refuses_and_is_never_echoed() {
         ("--permission-mode", "''"),
         ("--disallowed-tools", "''"),
         // A rule atrium's deny list would rewrite is not carried intact.
-        ("--disallowed-tools", "mcp__server__tool"),
+        ("--disallowed-tools", "'mcp__server tool'"),
         ("--disallowed-tools", "'git push'"),
         ("--disallowed-tools", "' Bash(x)'"),
         ("--disallowed-tools", "'Bash(\u{e9})'"),
@@ -498,6 +498,12 @@ fn a_malformed_use_of_a_known_flag_refuses() {
     assert_eq!(&t.args[6..], v(&["--tools", "Read", "--tools", ""]));
     assert_eq!(t.deny, ["A", "B"], "deny rules are kept once each");
     assert_eq!(t.dropped, ["--plugin-dir"]);
+    // An MCP rule is carried intact, not refused.
+    let t = vet(&with(
+        "--disallowed-tools mcp__server --disallowed-tools mcp__server__tool",
+    ))
+    .unwrap();
+    assert_eq!(t.deny, ["mcp__server", "mcp__server__tool"]);
 }
 
 #[test]

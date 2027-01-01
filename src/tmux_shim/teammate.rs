@@ -452,8 +452,8 @@ pub fn vet_teammate(cmd: &TeammateCommand, teams_env: &[String]) -> Result<Teamm
                 let v = value.unwrap_or("");
                 // The rule joins the pane's deny list, which atrium writes as
                 // claude rules ([`crate::trust::deny_rule`]): a tool name
-                // (`WebFetch`) or a tool with a pattern (`Bash(git push:*)`)
-                // is written as it is, and anything else would be rewritten
+                // (`WebFetch`, `mcp__server__tool`) or a tool with a pattern
+                // (`Bash(git push:*)`) is written as it is, and anything else would be rewritten
                 // as a command prefix, which is another rule.
                 let plain = !v.is_empty()
                     && v.len() <= MAX_DENY_LEN

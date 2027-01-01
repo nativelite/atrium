@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **A `deny` entry for an MCP server or tool is now enforced.** `mcp__server`,
+  `mcp__server__tool` and their `*` forms were taken for shell commands and
+  written as `Bash(mcp__server*)`, a rule that blocks nothing, so every tool of
+  the server stayed available. They are now passed to claude as they are, from
+  every source: a fleet's or agent's `deny`, the config's, and `ATRIUM_DENY`.
+  Measured against claude 2.1.325. A pane already running keeps the rules it was
+  launched with. A Claude Code teammate launched with an MCP deny rule is now
+  started with it; before, atrium refused the launch.
+
+### Fixed
+- **Hotkeys no longer die in a terminal with the Kitty keyboard protocol.**
+  Claude Code asks its terminal for the Kitty protocol and for modifyOtherKeys.
+  In passthrough those requests reached the real terminal (seen on Windows
+  Terminal 1.25), which then sent Ctrl+A as an escape sequence that went into
+  the pane. atrium now terminates them, and the `ESC[?u` support query, as it
+  does win32-input-mode. Shift+Enter in a passthrough pane therefore arrives as
+  Enter, not as its own key, unless the terminal is set to send
+  something else for it.
+
 ## [0.49.1] - 2026-12-07
 
 The trust-ceiling change decided for 0.49.0 missed that publish (0.49.0 on
