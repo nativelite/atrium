@@ -48,6 +48,15 @@ A pane's console asks *its host* to switch to win32-input-mode (`ESC[?9001h`).
 atrium is that host, so the request is terminated at atrium. Tunneled through, it
 would flip atrium's own input encoding and every hotkey would go dark.
 
+An app can ask for the same thing in two other ways, and both are terminated too:
+the Kitty keyboard protocol (`ESC[>…u`, `ESC[<…u`, `ESC[=…u`) and xterm's
+modifyOtherKeys (`ESC[>4;…m`). Claude Code sends both in Windows Terminal. The
+`ESC[?u` support query is dropped with them, so the app is not told the protocol
+is available. The cost: in a pane, keys that only these encodings can tell apart
+arrive as their plain form, so Shift+Enter reaches the app as Enter unless the
+terminal itself is set to send something else for it. In Claude Code, `\` then
+Enter adds a line.
+
 ### Running inside another ConPTY
 
 Everything runs correctly even when atrium is itself hosted inside another

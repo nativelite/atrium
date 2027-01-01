@@ -35,6 +35,7 @@
 <p>atrium is the host for the consoles it spawns, so it has to handle two host-level details correctly. Each was found the hard way, by its own test suite.</p>
 <h3>Terminating the win32-input-mode request</h3>
 <p>A pane's console asks <i>its host</i> to switch to win32-input-mode (<code>ESC[?9001h</code>). atrium is that host, so the request is terminated at atrium. Tunneled through, it would flip atrium's own input encoding and every hotkey would go dark.</p>
+<p>An app can ask for the same thing in two other ways, and both are terminated too: the Kitty keyboard protocol (<code>ESC[&gt;…u</code>, <code>ESC[&lt;…u</code>, <code>ESC[=…u</code>) and xterm's modifyOtherKeys (<code>ESC[&gt;4;…m</code>). Claude Code sends both in Windows Terminal. The <code>ESC[?u</code> support query is dropped with them, so the app is not told the protocol is available. The cost: in a pane, keys that only these encodings can tell apart arrive as their plain form, so Shift+Enter reaches the app as Enter unless the terminal itself is set to send something else for it. In Claude Code, <code>\</code> then Enter adds a line.</p>
 <h3>Running inside another ConPTY</h3>
 <p>Everything runs correctly even when atrium is itself hosted inside another ConPTY. The end-to-end tests rely on this: they run atrium inside a <code>pty</code> and drive it with keystrokes.</p>
 <h2>Correctness</h2>

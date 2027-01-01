@@ -24,6 +24,12 @@
 //! (measured: a 70-row Windows Terminal shrank to 67 the instant a pane started).
 //! We strip the whole `ESC [ <params> t` window-manipulation family from the
 //! passthrough; atrium already knows and sets each pane's size.
+//!
+//! The same goes for the **keyboard encoding**. An app may ask its terminal for
+//! the Kitty keyboard protocol (`ESC [ > … u` and friends) or xterm's
+//! modifyOtherKeys (`ESC [ > 4 ; … m`). A terminal that agrees sends Ctrl+A as
+//! an escape sequence instead of byte `0x01`, for atrium's own hotkeys too, so
+//! these stop here as win32-input-mode does (see [`keyboard`]).
 
 /// The host-level mode sequences we terminate at atrium. Every entry shares the
 /// `ESC [ ? … (h|l)` shape but the numeric parameter — and thus the length —
@@ -173,6 +179,53 @@ fn xtwinops(rest: &[u8]) -> Xt {
     Xt::Hold // ran out of bytes mid-params; may still end in `t`
 }
 
+/// How a `rest` slice relates to the keyboard-encoding requests.
+enum Kbd {
+    /// A complete request of this many bytes: strip it.
+    Strip(usize),
+    /// A prefix that could still grow into one: hold for the next chunk.
+    Hold,
+    /// Not a keyboard request.
+    No,
+}
+
+/// Longest parameter run of a keyboard request (real ones are a few bytes, e.g.
+/// `4;2`); bounds the hold, like [`XT_MAX_PARAMS`].
+const KBD_MAX_PARAMS: usize = 24;
+
+/// Classify `rest` (guaranteed to start with `ESC`) against the requests that
+/// change how the terminal encodes keys:
+///
+/// - Kitty keyboard protocol: `ESC [ > … u` push, `ESC [ < … u` pop,
+///   `ESC [ = … u` set, and the `ESC [ ? u` query. The query goes too: the real
+///   terminal would answer that it supports the protocol, which is not true of
+///   a pane. Unanswered, an app takes the protocol as unsupported.
+/// - xterm's modifyOtherKeys and its siblings: `ESC [ > … m`.
+///
+/// The private marker is what tells these from restore-cursor (`ESC [ u`) and
+/// colours (`ESC [ … m`), which have none.
+fn keyboard(rest: &[u8]) -> Kbd {
+    match rest.get(1) {
+        None => return Kbd::Hold,
+        Some(&b'[') => {}
+        Some(_) => return Kbd::No,
+    }
+    let marker = match rest.get(2) {
+        None => return Kbd::Hold,
+        Some(&m @ (b'<' | b'=' | b'>' | b'?')) => m,
+        Some(_) => return Kbd::No,
+    };
+    for (n, &b) in rest[3..].iter().enumerate() {
+        match b {
+            b'0'..=b'9' | b';' | b':' if n < KBD_MAX_PARAMS => {}
+            b'u' => return Kbd::Strip(3 + n + 1),
+            b'm' if marker == b'>' => return Kbd::Strip(3 + n + 1),
+            _ => return Kbd::No,
+        }
+    }
+    Kbd::Hold
+}
+
 /// Stateful stream filter; keep one per pane.
 #[derive(Debug, Default)]
 pub struct Passthrough {
@@ -212,6 +265,19 @@ impl Passthrough {
                     return out;
                 }
                 Xt::No => {}
+            }
+            // Keyboard-encoding requests: a pane must not change how the real
+            // terminal sends keys, or the prefix key stops being `0x01`.
+            match keyboard(rest) {
+                Kbd::Strip(n) => {
+                    i += n;
+                    continue;
+                }
+                Kbd::Hold => {
+                    self.pending = rest.to_vec();
+                    return out;
+                }
+                Kbd::No => {}
             }
             // A pane's own title (`ESC ] 0/1/2 ; … BEL`) is stripped so the host
             // shows the title atrium sets, never a child's.
@@ -329,6 +395,57 @@ mod tests {
         assert_eq!(feed_all(&[b"a\x1b[?1006lb"]), b"ab".to_vec());
         // Chunk-split safe, like every other stripped mode.
         assert_eq!(feed_all(&[b"a\x1b[?10", b"00hb"]), b"ab".to_vec());
+    }
+
+    #[test]
+    fn keyboard_protocol_requests_are_terminated_at_atrium() {
+        // Captured from Claude Code 2.1.325 in a ConPTY with `WT_SESSION` set:
+        // pop, push (flags 5), modifyOtherKeys 2, then the support query. Any
+        // one that reaches the real terminal turns Ctrl+A into an escape
+        // sequence (`ESC[97;5u`), which the prefix scanner never sees.
+        assert_eq!(
+            feed_all(&[b"a\x1b[<u\x1b[>5u\x1b[>4;2mb\x1b[?uc"]),
+            b"abc".to_vec()
+        );
+        for seq in [
+            &b"\x1b[>1u"[..],
+            b"\x1b[>u",
+            b"\x1b[<1u",
+            b"\x1b[=5;1u",
+            b"\x1b[=0u",
+            b"\x1b[>4m",
+            b"\x1b[>4;0m",
+            b"\x1b[>4;1m",
+            b"\x1b[>m",
+        ] {
+            let input = [b"a", seq, b"b"].concat();
+            assert_eq!(feed_all(&[&input]), b"ab".to_vec(), "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn keyboard_protocol_requests_are_stripped_at_every_split() {
+        let input = b"pre\x1b[<u\x1b[>5u\x1b[>4;2mmid\x1b[=5;1u\x1b[?upost";
+        for cut in 0..=input.len() {
+            assert_eq!(
+                feed_all(&[&input[..cut], &input[cut..]]),
+                b"premidpost".to_vec(),
+                "cut at {cut}"
+            );
+        }
+        let bytes: Vec<&[u8]> = input.chunks(1).collect();
+        assert_eq!(feed_all(&bytes), b"premidpost".to_vec(), "byte by byte");
+    }
+
+    #[test]
+    fn keyboard_lookalikes_pass_untouched() {
+        // Restore cursor, colours (`:` subparameters too), the version and
+        // device queries, a mode query, a cursor-style CSI with an
+        // intermediate, and an over-long run that is no keyboard request.
+        let input = b"\x1b[s\x1b[u\x1b[m\x1b[4m\x1b[4;2m\x1b[38;2;1;2;3m\x1b[4:3m\x1b[>0q\x1b[>c\x1b[?2026$p\x1b[?2026h\x1b[?25l\x1b[2 q\x1b[>11111111111111111111111111111111u";
+        assert_eq!(feed_all(&[input]), input.to_vec());
+        let bytes: Vec<&[u8]> = input.chunks(1).collect();
+        assert_eq!(feed_all(&bytes), input.to_vec(), "byte by byte");
     }
 
     #[test]
