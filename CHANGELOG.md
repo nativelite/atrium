@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.1] - 2027-01-01
+
 ### Security
 - **A `deny` entry for an MCP server or tool is now enforced.** `mcp__server`,
   `mcp__server__tool` and their `*` forms were taken for shell commands and
@@ -26,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does win32-input-mode. Shift+Enter in a passthrough pane therefore arrives as
   Enter, not as its own key, unless the terminal is set to send
   something else for it.
+- **`Ctrl+A` then capital `N`, `P` or `O` works like the lower-case key.** With Caps
+  Lock on or Shift held they were swallowed. Every other command, `x` and `q`
+  included, still takes only its own key.
 
 ## [0.50.0] - 2026-12-30
 
