@@ -21,7 +21,7 @@ const DIR: &str = ".checks";
 
 /// `git` in `dir`: no hooks, and no environment that points it elsewhere.
 pub(crate) fn git(dir: &Path) -> Command {
-    let mut c = Command::new("git");
+    let mut c = crate::proc::helper("git");
     c.arg("-C").arg(dir);
     c.args(["-c", "core.hooksPath=/nonexistent", "-c", "core.fsmonitor="]);
     plain_env(&mut c);
@@ -416,7 +416,7 @@ fn checked(
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        let mut c = Command::new("cmd");
+        let mut c = crate::proc::helper("cmd");
         c.arg("/D").arg("/S").arg("/C");
         c.raw_arg(format!("\"{}\"", check.command));
         c

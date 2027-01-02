@@ -49,6 +49,7 @@ pub mod modfiles;
 pub mod modstate;
 pub mod operator;
 pub mod orphan;
+pub mod proc;
 pub mod proof;
 pub mod reap;
 pub mod records;

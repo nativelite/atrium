@@ -1001,7 +1001,7 @@ fn codex_probe(program: &str, args: &[&str], has: impl Fn(&str) -> bool) -> bool
     let mut cmd = vec![program.to_string()];
     cmd.extend(args.iter().map(|a| a.to_string()));
     let argv = effective_command(&cmd);
-    let output = std::process::Command::new(&argv[0])
+    let output = atrium::proc::helper(&argv[0])
         .args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

@@ -28,7 +28,6 @@
 
 use crate::fleet::{resolve_dir, Fleet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Default base-directory name, created as a **sibling** of the repo so the
 /// worktrees never show up as untracked files inside it. Overridable per fleet
@@ -150,7 +149,7 @@ pub fn plan_worktrees(fleet: &Fleet, fleet_name: &str, cwd: &Path) -> Vec<Worktr
 /// the CLI is stable at, and the operator's git is the one that understands their
 /// repo's config, hooks, and credentials.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::proc::helper("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -408,8 +407,11 @@ fn link_dir(src: &Path, dst: &Path) -> Result<(), String> {
         // a `&`/`^` split the line or a `%NAME%` expand, failing the junction
         // into the silent copy fallback.
         use std::os::windows::process::CommandExt;
-        let status = Command::new("cmd")
+        let status = crate::proc::helper("cmd")
             .raw_arg(mklink_junction_line(src, dst)?)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .map_err(|e| format!("mklink: {e}"))?;
         if status.success() {
@@ -563,6 +565,7 @@ pub fn junction_sibling_deps(cwd: &Path, plan: &WorktreePlan) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::fleet::Agent;
+    use std::process::Command;
 
     /// Build a fleet from (agent-name, worktree-key) pairs plus fleet-level knobs.
     fn fleet(

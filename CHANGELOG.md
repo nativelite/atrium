@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does win32-input-mode. Shift+Enter in a passthrough pane therefore arrives as
   Enter, not as its own key, unless the terminal is set to send
   something else for it.
+- **Windows: no more stray terminal windows from atrium's own helpers.** With no
+  console of its own (`fleet up --headless` under a service manager or a job
+  runner, or any detached start), atrium opened a visible window for every `git`
+  it ran, for a `done_check` command as long as it ran, for a worktree's
+  junctions, and for the one-time question to a codex or claude about its flags.
+  They now run on a console with no window. An atrium started in a terminal
+  never showed them.
 
 ## [0.50.0] - 2026-12-30
 
